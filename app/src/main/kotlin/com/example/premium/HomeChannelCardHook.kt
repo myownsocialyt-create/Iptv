@@ -117,6 +117,13 @@ object HomeChannelCardHook {
             return true
         }
 
+        if (lowerId.startsWith("demo_live_") ||
+            lowerId.startsWith("xtream_") ||
+            lowerUrl.contains("/live/")
+        ) {
+            return false
+        }
+
         val urlPath = lowerUrl.substringBefore('?').substringBefore('#')
         if (urlPath.endsWith(".mp4") ||
             urlPath.endsWith(".mkv") ||

@@ -124,6 +124,40 @@ object XtreamDemoHook {
         return false
     }
 
+    @JvmStatic
+    fun isXtreamChannelItem(
+        channel: Any?,
+        xtreamIds: Set<*>?,
+        xtreamUrls: Set<*>?
+    ): Boolean {
+        if (channel == null) return false
+        val id = (invokeNoArg(channel, "getId") as? String)?.trim().orEmpty()
+        val lowerId = id.lowercase(Locale.ROOT)
+        if (lowerId.startsWith("xtream_") ||
+            lowerId.startsWith("vod_") ||
+            lowerId.startsWith("demo_live_") ||
+            lowerId.startsWith("demo_vod_")
+        ) {
+            return true
+        }
+        val playlistName = (invokeNoArg(channel, "getPlaylistName") as? String)?.trim().orEmpty()
+        if (playlistName.startsWith("Xtream:", ignoreCase = true) ||
+            playlistName.startsWith("Xtream VOD:", ignoreCase = true) ||
+            playlistName.startsWith("Xtream", ignoreCase = true) ||
+            playlistName.equals("Demo TV", ignoreCase = true)
+        ) {
+            return true
+        }
+        if (xtreamIds != null && id.isNotEmpty() && xtreamIds.contains(id)) {
+            return true
+        }
+        val streamUrl = (invokeNoArg(channel, "getStreamUrl") as? String)?.trim().orEmpty()
+        if (xtreamUrls != null && streamUrl.isNotEmpty() && xtreamUrls.contains(streamUrl)) {
+            return true
+        }
+        return false
+    }
+
     fun hasConnectedDemoAccount(accounts: Collection<*>?): Boolean {
         if (accounts.isNullOrEmpty()) return false
         return accounts.any { isDemoXtreamAccount(it) }

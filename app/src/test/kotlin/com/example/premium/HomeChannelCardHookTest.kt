@@ -67,4 +67,55 @@ class HomeChannelCardHookTest {
         assertFalse(liveMovieChannel)
         assertEquals("• LIVE", HomeChannelCardHook.resolveBadgeLabel(liveMovieChannel))
     }
+
+    @Test
+    fun recentDemoLiveAndXtreamLiveWithMp4OrLiveUrlAlwaysShowLiveBadge() {
+        val demoLive = HomeChannelCardHook.isMovieOrVodChannel(
+            isMovieOrVodFlag = false,
+            id = "demo_live_skyline_intro",
+            streamUrl = "https://assets.mixkit.co/videos/44498/44498-720.mp4",
+            category = "Demo Showcase"
+        )
+        assertFalse(demoLive)
+        assertEquals("• LIVE", HomeChannelCardHook.resolveBadgeLabel(demoLive))
+
+        val xtreamLiveMp4 = HomeChannelCardHook.isMovieOrVodChannel(
+            isMovieOrVodFlag = false,
+            id = "xtream_8842",
+            streamUrl = "http://server:8080/live/user/pass/8842.mp4",
+            category = "Movies"
+        )
+        assertFalse(xtreamLiveMp4)
+        assertEquals("• LIVE", HomeChannelCardHook.resolveBadgeLabel(xtreamLiveMp4))
+
+        val xtreamLiveNoLiveSegment = HomeChannelCardHook.isMovieOrVodChannel(
+            isMovieOrVodFlag = false,
+            id = "xtream_901",
+            streamUrl = "http://server:8080/user/pass/901.mp4",
+            category = "24/7 VOD"
+        )
+        assertFalse(xtreamLiveNoLiveSegment)
+        assertEquals("• LIVE", HomeChannelCardHook.resolveBadgeLabel(xtreamLiveNoLiveSegment))
+    }
+
+    @Test
+    fun recentDemoVodAndXtreamVodAlwaysShowMovieBadge() {
+        val demoVod = HomeChannelCardHook.isMovieOrVodChannel(
+            isMovieOrVodFlag = false,
+            id = "demo_vod_movie_intro",
+            streamUrl = "https://www.w3schools.com/html/mov_bbb.mp4",
+            category = "Demo Intro"
+        )
+        assertTrue(demoVod)
+        assertEquals("MOVIE", HomeChannelCardHook.resolveBadgeLabel(demoVod))
+
+        val xtreamVod = HomeChannelCardHook.isMovieOrVodChannel(
+            isMovieOrVodFlag = false,
+            id = "vod_4455",
+            streamUrl = "http://server:8080/movie/user/pass/4455.mp4",
+            category = "Action"
+        )
+        assertTrue(xtreamVod)
+        assertEquals("MOVIE", HomeChannelCardHook.resolveBadgeLabel(xtreamVod))
+    }
 }

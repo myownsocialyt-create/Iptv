@@ -2311,18 +2311,18 @@ object PremiumUiHooks {
                 @Suppress("DEPRECATION")
                 pkgInfo.versionCode.toLong()
             }
-            if (pkgCode > 0L) pkgCode else maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 6L)
+            if (pkgCode > 0L) pkgCode else maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 7L)
         } catch (_: Throwable) {
-            maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 6L)
+            maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 7L)
         }
     }
 
     private fun getCurrentAppVersionName(context: Context): String {
         return try {
             val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            pkgInfo.versionName ?: "1.1.0"
+            pkgInfo.versionName ?: com.example.BuildConfig.VERSION_NAME
         } catch (_: Throwable) {
-            "1.1.0"
+            com.example.BuildConfig.VERSION_NAME
         }
     }
 
@@ -4634,10 +4634,10 @@ object PremiumUiHooks {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .padding(horizontal = 2.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(14.dp))
                 .background(bgBrush)
-                .border(1.dp, borderBrush, RoundedCornerShape(12.dp))
+                .border(1.dp, borderBrush, RoundedCornerShape(14.dp))
                 .clickable {
                     if (!isPremium || activePlan != PremiumManager.PLAN_LIFETIME) {
                         SubscriptionActivity.start(context)
@@ -4645,71 +4645,77 @@ object PremiumUiHooks {
                         Toast.makeText(context, AppUiTranslator.tx("👑 Lifetime Premium Active!", context), Toast.LENGTH_SHORT).show()
                     }
                 }
-                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
                 .testTag("drawer_go_pro_banner")
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .background(iconCircleBg, CircleShape)
-                        .border(0.8.dp, iconCircleBorder, CircleShape),
-                    contentAlignment = Alignment.Center
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "👑",
-                        fontSize = 13.sp
-                    )
-                }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .background(iconCircleBg, CircleShape)
+                            .border(0.8.dp, iconCircleBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "👑",
+                            fontSize = 13.sp
+                        )
+                    }
 
-                Spacer(modifier = Modifier.width(9.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
 
-                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = AppUiTranslator.t(if (isPremium) "Premium Member" else "Go Pro / Premium"),
                         color = titleColor,
                         fontSize = 13.sp,
-                        lineHeight = 15.sp,
+                        lineHeight = 17.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2,
+                        softWrap = true,
+                        modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        text = AppUiTranslator.t(
-                            if (isPremium && activePlan != PremiumManager.PLAN_LIFETIME)
-                                "Tap to upgrade your plan"
-                            else if (isPremium)
-                                "All VIP features unlocked"
-                            else
-                                "No Ads • PiP • Xtream"
-                        ),
-                        color = subtitleColor,
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .background(ctaBrush, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = AppUiTranslator.t(if (isPremium) "PRO" else "BUY"),
+                            color = ctaTextColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                Box(
-                    modifier = Modifier
-                        .background(ctaBrush, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = AppUiTranslator.t(if (isPremium) "PRO" else "BUY"),
-                        color = ctaTextColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black,
-                        maxLines = 1
-                    )
-                }
+                Text(
+                    text = AppUiTranslator.t(
+                        if (isPremium && activePlan != PremiumManager.PLAN_LIFETIME)
+                            "Tap to upgrade your plan"
+                        else if (isPremium)
+                            "All VIP features unlocked"
+                        else
+                            "No Ads • PiP • Xtream"
+                    ),
+                    color = subtitleColor,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 3,
+                    softWrap = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }

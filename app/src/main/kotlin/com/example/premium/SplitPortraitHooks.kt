@@ -1180,12 +1180,14 @@ object SplitPortraitHooks {
 
     private fun resolveActiveChannelIsVod(activeChannel: Any?): Boolean? {
         if (activeChannel == null) return null
-        val isVodFlag = invokeNoArg(activeChannel, "isMovieOrVod") as? Boolean
-        if (isVodFlag != null) return isVodFlag
-        val id = (invokeNoArg(activeChannel, "getId") as? String)?.trim().orEmpty()
+        val isVodFlag = (invokeNoArg(activeChannel, "isMovieOrVod") as? Boolean) == true
+        if (isVodFlag) return true
+        val id = (invokeNoArg(activeChannel, "getId") as? String)?.trim().orEmpty().lowercase(java.util.Locale.ROOT)
+        val url = (invokeNoArg(activeChannel, "getStreamUrl") as? String)?.trim().orEmpty().lowercase(java.util.Locale.ROOT)
         return when {
-            id.startsWith("vod_") -> true
-            id.startsWith("xtream_") -> false
+            id.startsWith("vod_") || id.startsWith("demo_vod") || id.startsWith("movie_") || id.startsWith("series_") -> true
+            url.contains("/movie/") || url.contains("/vod/") || url.contains("/series/") -> true
+            id.startsWith("xtream_") || id.startsWith("demo_live_") || url.contains("/live/") -> false
             else -> null
         }
     }

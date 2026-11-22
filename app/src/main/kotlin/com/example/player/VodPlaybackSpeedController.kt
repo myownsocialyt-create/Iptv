@@ -275,11 +275,20 @@ object VodPlaybackSpeedController {
 
     internal fun isVodChannel(channel: Any?): Boolean {
         if (channel == null) return false
-        if (XtreamPlaybackHelper.extractChannelIsVod(channel)) return true
+        val isMovieOrVodFlag = XtreamPlaybackHelper.extractChannelIsVod(channel)
         val id = XtreamPlaybackHelper.extractChannelId(channel).orEmpty()
-        if (id.startsWith("vod_", ignoreCase = true)) return true
-        val url = XtreamPlaybackHelper.extractChannelStreamUrl(channel).orEmpty().lowercase(Locale.ROOT)
-        return url.contains("/movie/") || url.contains("/series/")
+        val url = XtreamPlaybackHelper.extractChannelStreamUrl(channel).orEmpty()
+        val category = try {
+            (channel.javaClass.getMethod("getCategory").invoke(channel) as? String).orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        return com.example.premium.HomeChannelCardHook.isMovieOrVodChannel(
+            isMovieOrVodFlag = isMovieOrVodFlag,
+            id = id,
+            streamUrl = url,
+            category = category
+        )
     }
 
     private fun isManagerPlayingVod(playerManager: Any?): Boolean {
