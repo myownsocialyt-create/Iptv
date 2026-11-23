@@ -86,9 +86,7 @@ object HomeChannelCardHook {
         }
         val target = pendingCardTarget ?: return false
         pendingCardTarget = null
-        key("home_channel_card_compact") {
-            RenderCardFromLambda(target)
-        }
+        RenderCardFromLambda(target)
         return true
     }
 
@@ -96,11 +94,16 @@ object HomeChannelCardHook {
         isMovieOrVodFlag: Boolean,
         id: String,
         streamUrl: String,
-        category: String
+        category: String,
+        name: String = "",
+        playlistName: String = ""
     ): Boolean {
-        if (isMovieOrVodFlag) return true
-
         val lowerId = id.trim().lowercase(Locale.ROOT)
+        val lowerUrl = streamUrl.trim().lowercase(Locale.ROOT)
+        val lowerCat = category.trim().lowercase(Locale.ROOT)
+        val lowerName = name.trim().lowercase(Locale.ROOT)
+        val lowerPlaylist = playlistName.trim().lowercase(Locale.ROOT)
+
         if (lowerId.startsWith("vod_") ||
             lowerId.startsWith("movie_") ||
             lowerId.startsWith("demo_vod") ||
@@ -109,7 +112,6 @@ object HomeChannelCardHook {
             return true
         }
 
-        val lowerUrl = streamUrl.trim().lowercase(Locale.ROOT)
         if (lowerUrl.contains("/movie/") ||
             lowerUrl.contains("/vod/") ||
             lowerUrl.contains("/series/")
@@ -117,11 +119,36 @@ object HomeChannelCardHook {
             return true
         }
 
+        if (lowerPlaylist.contains("__xtream_vod_only__") ||
+            lowerPlaylist.startsWith("xtream vod:")
+        ) {
+            return true
+        }
+
+        // Demo Live and Xtream Live indicators must take precedence over `isMovieOrVodFlag`,
+        // because Room recents/favorites reconstruct `Channel` using default arguments where
+        // `.mp4`/`.mkv` URLs or "VOD" categories automatically set `isMovieOrVod = true`.
         if (lowerId.startsWith("demo_live_") ||
-            lowerId.startsWith("xtream_") ||
+            lowerUrl.contains("mixkit.co/videos/44498") ||
+            lowerName.startsWith("skyline flight intro") ||
+            lowerCat == "demo showcase"
+        ) {
+            return false
+        }
+
+        if (lowerId.startsWith("xtream_") ||
             lowerUrl.contains("/live/")
         ) {
             return false
+        }
+
+        if (isMovieOrVodFlag) return true
+
+        if (lowerUrl.contains("mov_bbb.mp4") ||
+            lowerName.startsWith("cinematic animation intro") ||
+            lowerCat == "demo intro"
+        ) {
+            return true
         }
 
         val urlPath = lowerUrl.substringBefore('?').substringBefore('#')
@@ -134,7 +161,6 @@ object HomeChannelCardHook {
             return true
         }
 
-        val lowerCat = category.trim().lowercase(Locale.ROOT)
         if (lowerCat.contains("vod")) {
             return true
         }
@@ -246,58 +272,63 @@ object HomeChannelCardHook {
         val logoUrl = (invokeNoArg(channel, "getLogoUrl") as? String).orEmpty()
         val category = (invokeNoArg(channel, "getCategory") as? String).orEmpty()
         val streamUrl = (invokeNoArg(channel, "getStreamUrl") as? String).orEmpty()
+        val playlistName = (invokeNoArg(channel, "getPlaylistName") as? String).orEmpty()
         val isFavorite = (invokeNoArg(channel, "isFavorite") as? Boolean) ?: false
         val isMovieOrVodFlag = (invokeNoArg(channel, "isMovieOrVod") as? Boolean) ?: false
 
-        val isVod = remember(isMovieOrVodFlag, id, streamUrl, category) {
-            isMovieOrVodChannel(
-                isMovieOrVodFlag = isMovieOrVodFlag,
-                id = id,
-                streamUrl = streamUrl,
-                category = category
-            )
-        }
-
-        val resolvedLogoUrl = remember(channel, name, logoUrl, category, isVod) {
-            resolveBestImageUrl(
-                channel = channel,
-                name = name,
-                rawLogoUrl = logoUrl,
-                category = category,
-                isVod = isVod
-            )
-        }
-
-        val monogram = remember(name) {
-            resolveMonogram(name)
-        }
-
-        val palette = extractCardPalette(appColors, context)
-
-        HomeChannelCardContent(
-            channelName = name,
-            category = category,
-            logoUrl = resolvedLogoUrl,
-            monogram = monogram,
-            isFavorite = isFavorite,
-            isVod = isVod,
-            palette = palette,
-            context = context,
-            onPlay = {
-                try {
-                    onPlay?.invoke()
-                } catch (t: Throwable) {
-                    Log.w(TAG, "onPlay failed", t)
-                }
-            },
-            onToggleFavorite = {
-                try {
-                    onToggleFavorite?.invoke()
-                } catch (t: Throwable) {
-                    Log.w(TAG, "onToggleFavorite failed", t)
-                }
+        key(id, streamUrl, name, isMovieOrVodFlag) {
+            val isVod = remember(isMovieOrVodFlag, id, streamUrl, category, name, playlistName) {
+                isMovieOrVodChannel(
+                    isMovieOrVodFlag = isMovieOrVodFlag,
+                    id = id,
+                    streamUrl = streamUrl,
+                    category = category,
+                    name = name,
+                    playlistName = playlistName
+                )
             }
-        )
+
+            val resolvedLogoUrl = remember(channel, name, logoUrl, category, isVod) {
+                resolveBestImageUrl(
+                    channel = channel,
+                    name = name,
+                    rawLogoUrl = logoUrl,
+                    category = category,
+                    isVod = isVod
+                )
+            }
+
+            val monogram = remember(name) {
+                resolveMonogram(name)
+            }
+
+            val palette = extractCardPalette(appColors, context)
+
+            HomeChannelCardContent(
+                channelName = name,
+                category = category,
+                logoUrl = resolvedLogoUrl,
+                monogram = monogram,
+                isFavorite = isFavorite,
+                isVod = isVod,
+                palette = palette,
+                context = context,
+                onPlay = {
+                    try {
+                        onPlay?.invoke()
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "onPlay failed", t)
+                    }
+                },
+                onToggleFavorite = {
+                    try {
+                        onToggleFavorite?.invoke()
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "onToggleFavorite failed", t)
+                    }
+                }
+            )
+        }
     }
 
     @Composable

@@ -283,11 +283,23 @@ object VodPlaybackSpeedController {
         } catch (_: Throwable) {
             ""
         }
+        val name = try {
+            (channel.javaClass.getMethod("getName").invoke(channel) as? String).orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        val playlistName = try {
+            (channel.javaClass.getMethod("getPlaylistName").invoke(channel) as? String).orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
         return com.example.premium.HomeChannelCardHook.isMovieOrVodChannel(
             isMovieOrVodFlag = isMovieOrVodFlag,
             id = id,
             streamUrl = url,
-            category = category
+            category = category,
+            name = name,
+            playlistName = playlistName
         )
     }
 

@@ -215,11 +215,14 @@ object SplitPortraitHooks {
         val streamUrl = (invokeNoArg(activeChannel, "getStreamUrl") as? String)?.trim().orEmpty()
         val isFavFromChannel = (invokeNoArg(activeChannel, "isFavorite") as? Boolean) ?: false
         val isMovieOrVodFlag = (invokeNoArg(activeChannel, "isMovieOrVod") as? Boolean) ?: false
+        val playlistName = (invokeNoArg(activeChannel, "getPlaylistName") as? String)?.trim().orEmpty()
         val isVodChannel = HomeChannelCardHook.isMovieOrVodChannel(
             isMovieOrVodFlag = isMovieOrVodFlag,
             id = channelId,
             streamUrl = streamUrl,
-            category = category
+            category = category,
+            name = channelName,
+            playlistName = playlistName
         )
         val currentPlaylist = getField(lastSplitRootTarget, "\$currentPlaylist")
         val playlistUrl = (invokeNoArg(currentPlaylist, "getUrl") as? String)?.trim()?.takeIf { it.isNotEmpty() }
@@ -1181,13 +1184,16 @@ object SplitPortraitHooks {
     private fun resolveActiveChannelIsVod(activeChannel: Any?): Boolean? {
         if (activeChannel == null) return null
         val isVodFlag = (invokeNoArg(activeChannel, "isMovieOrVod") as? Boolean) == true
-        if (isVodFlag) return true
         val id = (invokeNoArg(activeChannel, "getId") as? String)?.trim().orEmpty().lowercase(java.util.Locale.ROOT)
         val url = (invokeNoArg(activeChannel, "getStreamUrl") as? String)?.trim().orEmpty().lowercase(java.util.Locale.ROOT)
+        val name = (invokeNoArg(activeChannel, "getName") as? String)?.trim().orEmpty().lowercase(java.util.Locale.ROOT)
+        val category = (invokeNoArg(activeChannel, "getCategory") as? String)?.trim().orEmpty().lowercase(java.util.Locale.ROOT)
         return when {
             id.startsWith("vod_") || id.startsWith("demo_vod") || id.startsWith("movie_") || id.startsWith("series_") -> true
             url.contains("/movie/") || url.contains("/vod/") || url.contains("/series/") -> true
-            id.startsWith("xtream_") || id.startsWith("demo_live_") || url.contains("/live/") -> false
+            id.startsWith("demo_live_") || url.contains("mixkit.co/videos/44498") || name.startsWith("skyline flight intro") || category == "demo showcase" -> false
+            id.startsWith("xtream_") || url.contains("/live/") -> false
+            isVodFlag -> true
             else -> null
         }
     }

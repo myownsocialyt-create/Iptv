@@ -165,20 +165,48 @@ object AppUiTranslator {
         return translateInternal(text, currentCode)
     }
 
+    private val LEGACY_APP_VERSION_REGEX = Regex("""\bv?(?:1\.0\.0|1\.1\.0|1\.2\.0)\b""")
+
+    internal fun normalizeAppVersionText(
+        text: String,
+        currentVersionName: String = com.example.BuildConfig.VERSION_NAME
+    ): String {
+        if (text.isEmpty()) return text
+        val cleanVersion = currentVersionName.trim().removePrefix("v").removePrefix("V")
+        if (cleanVersion.isEmpty()) return text
+        return when {
+            text == "v1.1.0" || text == "v1.2.0" || text == "v1.0.0" -> "v$cleanVersion"
+            text == "1.1.0" || text == "1.2.0" || text == "1.0.0" -> cleanVersion
+            text.startsWith("v1.1.0 •") || text.startsWith("v1.2.0 •") || text.startsWith("v1.0.0 •") -> {
+                val suffix = text.substringAfter("•")
+                "v$cleanVersion •$suffix"
+            }
+            text.contains("Hypnotix by DataShield") && LEGACY_APP_VERSION_REGEX.containsMatchIn(text) -> {
+                LEGACY_APP_VERSION_REGEX.replace(text) { match ->
+                    if (match.value.startsWith("v", ignoreCase = true)) "v$cleanVersion" else cleanVersion
+                }
+            }
+            else -> text
+        }
+    }
+
     @JvmStatic
     fun translateDexText(text: String?): String {
         val raw = text ?: return ""
+        val normalized = normalizeAppVersionText(raw)
         val lang = languageCodeState.value
-        if (lang == "en" || raw.isEmpty()) return raw
-        return translateInternal(raw, lang)
+        if (lang == "en" || normalized.isEmpty()) return normalized
+        return translateInternal(normalized, lang)
     }
 
     @JvmStatic
     fun translateDexCharSeq(text: CharSequence?): CharSequence? {
         if (text == null) return null
+        val raw = text.toString()
+        val normalized = normalizeAppVersionText(raw)
         val lang = languageCodeState.value
-        if (lang == "en") return text
-        return translateInternal(text.toString(), lang)
+        if (lang == "en") return if (normalized == raw) text else normalized
+        return translateInternal(normalized, lang)
     }
 
     @JvmStatic
@@ -248,15 +276,16 @@ object AppUiTranslator {
     }
 
     internal fun translateInternal(text: String, lang: String): String {
-        if (lang == "en" || text.isEmpty()) return text
+        val normalized = normalizeAppVersionText(text)
+        if (lang == "en" || normalized.isEmpty()) return normalized
 
-        lookup(text, lang)?.let { return it }
+        lookup(normalized, lang)?.let { return it }
 
-        val trimmed = text.trim()
-        if (trimmed != text) {
+        val trimmed = normalized.trim()
+        if (trimmed != normalized) {
             lookup(trimmed, lang)?.let { mapped ->
-                val lead = text.substring(0, text.indexOf(trimmed))
-                val trail = text.substring(text.indexOf(trimmed) + trimmed.length)
+                val lead = normalized.substring(0, normalized.indexOf(trimmed))
+                val trail = normalized.substring(normalized.indexOf(trimmed) + trimmed.length)
                 return "$lead$mapped$trail"
             }
         }
@@ -264,7 +293,7 @@ object AppUiTranslator {
         // Dynamic UI pattern matching
         translatePattern(trimmed, lang)?.let { return it }
 
-        return text
+        return normalized
     }
 
     private fun formatCountSuffix(baseEn: String, count: String, lang: String): String {

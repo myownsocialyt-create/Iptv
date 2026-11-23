@@ -346,6 +346,7 @@ object PremiumUiHooks {
             lifecycleRegistered = true
             activity.application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
                 override fun onActivityCreated(act: Activity, savedInstanceState: Bundle?) {
+                    FiamImageLoaderHelper.install(act)
                     if (act !is SubscriptionActivity) {
                         currentActivityRef = WeakReference(act)
                         NotificationSyncBridge.onActivityCreatedOrStarted(act)
@@ -353,6 +354,7 @@ object PremiumUiHooks {
                 }
 
                 override fun onActivityStarted(act: Activity) {
+                    FiamImageLoaderHelper.install(act)
                     if (act !is SubscriptionActivity) {
                         currentActivityRef = WeakReference(act)
                         NotificationSyncBridge.onActivityCreatedOrStarted(act)
@@ -361,6 +363,7 @@ object PremiumUiHooks {
                 }
 
                 override fun onActivityResumed(act: Activity) {
+                    FiamImageLoaderHelper.install(act)
                     if (act !is SubscriptionActivity) {
                         currentActivityRef = WeakReference(act)
                         NotificationSyncBridge.onActivityResumed(act)
@@ -418,6 +421,7 @@ object PremiumUiHooks {
     fun onMainActivityCreate(activity: Activity) {
         try {
             appContext = activity.applicationContext
+            FiamImageLoaderHelper.install(activity)
             com.example.data.repository.ChannelDiskCache.initAndPrewarm(activity.applicationContext)
             currentActivityRef = WeakReference(activity)
             ensureLifecycleCallbacks(activity)
@@ -2311,9 +2315,9 @@ object PremiumUiHooks {
                 @Suppress("DEPRECATION")
                 pkgInfo.versionCode.toLong()
             }
-            if (pkgCode > 0L) pkgCode else maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 7L)
+            if (pkgCode > 0L) pkgCode else maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 8L)
         } catch (_: Throwable) {
-            maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 7L)
+            maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 8L)
         }
     }
 

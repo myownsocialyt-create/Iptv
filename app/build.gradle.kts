@@ -14,8 +14,8 @@ android {
         applicationId = "com.hypnotix.iptv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.2.0"
+        versionCode = 8
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -208,6 +208,8 @@ dependencies {
     implementation("com.google.firebase:firebase-analytics:22.1.2")
     implementation("com.google.firebase:firebase-inappmessaging-display:21.0.1")
     implementation("com.google.firebase:firebase-config:22.0.1")
+    compileOnly("com.github.bumptech.glide:glide:4.11.0")
+    compileOnly("com.caverock:androidsvg-aar:1.4")
 
     // Google Mobile Ads SDK
     implementation(libs.play.services.ads)
@@ -221,6 +223,8 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.androidx.junit)
+    testImplementation("com.github.bumptech.glide:glide:4.11.0")
+    testImplementation("com.caverock:androidsvg-aar:1.4")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))

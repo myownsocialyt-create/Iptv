@@ -118,4 +118,52 @@ class HomeChannelCardHookTest {
         assertTrue(xtreamVod)
         assertEquals("MOVIE", HomeChannelCardHook.resolveBadgeLabel(xtreamVod))
     }
+
+    @Test
+    fun recentChannelsRoomReconstructedDemoLiveWithIsMovieFlagStillShowsLiveBadge() {
+        // Room observeRecents() calls Channel(...) without explicit `isMovieOrVod`, causing
+        // Channel.<init>$default to compute `isMovieOrVod = true` from the `.mp4` suffix.
+        val demoLiveReconstructed = HomeChannelCardHook.isMovieOrVodChannel(
+            isMovieOrVodFlag = true,
+            id = "demo_live_skyline_intro",
+            streamUrl = "https://assets.mixkit.co/videos/44498/44498-720.mp4",
+            category = "Demo Showcase",
+            name = "Skyline Flight Intro (Demo)"
+        )
+        assertFalse(demoLiveReconstructed)
+        assertEquals("• LIVE", HomeChannelCardHook.resolveBadgeLabel(demoLiveReconstructed))
+
+        // Even with a blank/legacy ID, Mixkit Demo Live metadata should still show LIVE.
+        val demoLiveLegacyRow = HomeChannelCardHook.isMovieOrVodChannel(
+            isMovieOrVodFlag = true,
+            id = "",
+            streamUrl = "https://assets.mixkit.co/videos/44498/44498-720.mp4",
+            category = "Demo Showcase",
+            name = "Skyline Flight Intro (Demo)"
+        )
+        assertFalse(demoLiveLegacyRow)
+        assertEquals("• LIVE", HomeChannelCardHook.resolveBadgeLabel(demoLiveLegacyRow))
+
+        // Real Xtream Live channel reconstructed from Room with .mp4 URL and "24/7 VOD" category
+        // should still render LIVE.
+        val xtreamLiveReconstructed = HomeChannelCardHook.isMovieOrVodChannel(
+            isMovieOrVodFlag = true,
+            id = "xtream_901",
+            streamUrl = "http://server:8080/live/user/pass/901.mp4",
+            category = "24/7 VOD"
+        )
+        assertFalse(xtreamLiveReconstructed)
+        assertEquals("• LIVE", HomeChannelCardHook.resolveBadgeLabel(xtreamLiveReconstructed))
+
+        // Real Xtream VOD reconstructed from Room must still render MOVIE.
+        val xtreamVodReconstructed = HomeChannelCardHook.isMovieOrVodChannel(
+            isMovieOrVodFlag = true,
+            id = "vod_4455",
+            streamUrl = "http://server:8080/movie/user/pass/4455.mp4",
+            category = "Action",
+            playlistName = "Xtream VOD: Demo"
+        )
+        assertTrue(xtreamVodReconstructed)
+        assertEquals("MOVIE", HomeChannelCardHook.resolveBadgeLabel(xtreamVodReconstructed))
+    }
 }
