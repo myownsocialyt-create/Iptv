@@ -27,7 +27,7 @@ class RemoteAdConfigSyncTest {
     }
 
     @Test
-    fun resolveFromMap_handlesCaseVariantsAndAlternateKeys() {
+    fun resolveFromMap_ignoresRemoteIdsAndLocksHardcodedIds() {
         val resolved = RemoteAdConfigSync.resolveFromMap(
             entries = mapOf(
                 "showAds" to "1",
@@ -39,10 +39,10 @@ class RemoteAdConfigSyncTest {
         )
 
         assertTrue(resolved.showAds)
-        assertEquals("ca-app-pub-1111111111111111~2222222222", resolved.pubId)
-        assertEquals("ca-app-pub-1111111111111111/3333333333", resolved.appOpenId)
-        assertEquals("ca-app-pub-1111111111111111/4444444444", resolved.interstitialId)
-        assertEquals("ca-app-pub-1111111111111111/5555555555", resolved.nativeId)
+        assertEquals("ca-app-pub-8212461864193378~6420431439", resolved.pubId)
+        assertEquals("ca-app-pub-8212461864193378/3046795651", resolved.appOpenId)
+        assertEquals("ca-app-pub-8212461864193378/2610209201", resolved.interstitialId)
+        assertEquals("ca-app-pub-8212461864193378/5577004466", resolved.nativeId)
     }
 
     @Test

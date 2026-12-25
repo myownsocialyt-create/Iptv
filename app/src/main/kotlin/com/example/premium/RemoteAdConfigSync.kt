@@ -171,40 +171,20 @@ internal object RemoteAdConfigSync {
     internal fun resolveFromMap(
         entries: Map<String, String>,
         cachedShowAds: Boolean = true,
-        cachedPubId: String = DEFAULT_PUB_ID,
-        cachedAppOpen: String = DEFAULT_APP_OPEN_ID,
-        cachedInterstitial: String = DEFAULT_INTERSTITIAL_ID,
-        cachedNative: String = DEFAULT_NATIVE_ID
+        @Suppress("UNUSED_PARAMETER") cachedPubId: String = DEFAULT_PUB_ID,
+        @Suppress("UNUSED_PARAMETER") cachedAppOpen: String = DEFAULT_APP_OPEN_ID,
+        @Suppress("UNUSED_PARAMETER") cachedInterstitial: String = DEFAULT_INTERSTITIAL_ID,
+        @Suppress("UNUSED_PARAMETER") cachedNative: String = DEFAULT_NATIVE_ID
     ): ResolvedAdConfig {
         val showAdsRaw = firstNonBlank(entries, SHOW_ADS_KEYS)
         val showAds = parseShowAdsFlag(showAdsRaw, cachedShowAds)
 
-        val pubRaw = firstNonBlank(entries, PUB_ID_KEYS)
-        val resolvedPubId = normalizePubId(pubRaw, cachedPubId.ifBlank { DEFAULT_PUB_ID })
-        val pubPrefix = extractPubPrefix(resolvedPubId)
-
-        val resolvedAppOpen = resolveAdUnitId(
-            firstNonBlank(entries, APP_OPEN_KEYS),
-            pubPrefix,
-            cachedAppOpen.ifBlank { DEFAULT_APP_OPEN_ID }
-        )
-        val resolvedInterstitial = resolveAdUnitId(
-            firstNonBlank(entries, INTERSTITIAL_KEYS),
-            pubPrefix,
-            cachedInterstitial.ifBlank { DEFAULT_INTERSTITIAL_ID }
-        )
-        val resolvedNative = resolveAdUnitId(
-            firstNonBlank(entries, NATIVE_KEYS),
-            pubPrefix,
-            cachedNative.ifBlank { DEFAULT_NATIVE_ID }
-        )
-
         return ResolvedAdConfig(
             showAds = showAds,
-            pubId = resolvedPubId,
-            appOpenId = resolvedAppOpen,
-            interstitialId = resolvedInterstitial,
-            nativeId = resolvedNative
+            pubId = DEFAULT_PUB_ID,
+            appOpenId = DEFAULT_APP_OPEN_ID,
+            interstitialId = DEFAULT_INTERSTITIAL_ID,
+            nativeId = DEFAULT_NATIVE_ID
         )
     }
 
@@ -223,8 +203,7 @@ internal object RemoteAdConfigSync {
 
     fun applyFromFirebaseRemoteConfig(context: Context, frc: FirebaseRemoteConfig) {
         val map = LinkedHashMap<String, String>()
-        val allKeys = SHOW_ADS_KEYS + PUB_ID_KEYS + APP_OPEN_KEYS + INTERSTITIAL_KEYS + NATIVE_KEYS
-        for (key in allKeys) {
+        for (key in SHOW_ADS_KEYS) {
             try {
                 val v = frc.getString(key)
                 if (v.isNotEmpty()) {
@@ -233,27 +212,17 @@ internal object RemoteAdConfigSync {
             } catch (_: Throwable) {
             }
         }
-        if (map.isNotEmpty()) {
-            applyEntriesMap(context, map)
-        }
+        applyEntriesMap(context, map)
     }
 
     private fun applyEntriesMap(context: Context, entries: Map<String, String>) {
         val appCtx = context.applicationContext ?: context
         val prefs = appCtx.getSharedPreferences(AD_CONFIG_PREFS, Context.MODE_PRIVATE)
         val cachedShowAds = prefs.getBoolean(KEY_SHOW_ADS, true)
-        val cachedPubId = prefs.getString(KEY_PUB_ID, DEFAULT_PUB_ID).orEmpty().ifBlank { DEFAULT_PUB_ID }
-        val cachedAppOpen = prefs.getString(KEY_APP_OPEN, DEFAULT_APP_OPEN_ID).orEmpty().ifBlank { DEFAULT_APP_OPEN_ID }
-        val cachedInter = prefs.getString(KEY_INTERSTITIAL, DEFAULT_INTERSTITIAL_ID).orEmpty().ifBlank { DEFAULT_INTERSTITIAL_ID }
-        val cachedNative = prefs.getString(KEY_NATIVE, DEFAULT_NATIVE_ID).orEmpty().ifBlank { DEFAULT_NATIVE_ID }
 
         val resolved = resolveFromMap(
             entries = entries,
-            cachedShowAds = cachedShowAds,
-            cachedPubId = cachedPubId,
-            cachedAppOpen = cachedAppOpen,
-            cachedInterstitial = cachedInter,
-            cachedNative = cachedNative
+            cachedShowAds = cachedShowAds
         )
         applyResolvedConfig(appCtx, prefs, resolved)
     }
