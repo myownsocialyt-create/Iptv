@@ -35,7 +35,15 @@ import com.bumptech.glide.load.model.ModelLoaderFactory
 import com.bumptech.glide.load.model.MultiModelLoaderFactory
 import com.bumptech.glide.load.resource.SimpleResource
 import com.bumptech.glide.load.resource.bitmap.BitmapResource
+import coil.Coil
+import coil.decode.DataSource as CoilDataSource
+import coil.decode.SvgDecoder
+import coil.intercept.Interceptor as CoilInterceptor
+import coil.request.ErrorResult as CoilErrorResult
+import coil.request.ImageResult as CoilImageResult
+import coil.request.SuccessResult as CoilSuccessResult
 import com.caverock.androidsvg.SVG
+import com.google.firebase.inappmessaging.FirebaseInAppMessaging
 import com.google.firebase.inappmessaging.display.FirebaseInAppMessagingDisplay
 import com.google.firebase.inappmessaging.display.internal.FiamImageLoader
 import com.google.firebase.inappmessaging.display.internal.GlideErrorListener
@@ -55,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -76,6 +85,7 @@ internal object FiamImageLoaderHelper {
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val glideUpgraded = AtomicBoolean(false)
+    private val coilUpgraded = AtomicBoolean(false)
     private val delayedInstallScheduled = AtomicBoolean(false)
 
     @Volatile
@@ -102,12 +112,49 @@ internal object FiamImageLoaderHelper {
     fun install(context: Context?) {
         val appCtx = context?.applicationContext ?: return
         installGlideUpgrade(appCtx)
-        installFiamLoaderNow(appCtx)
-        // Re-assert right after other ActivityLifecycleCallbacks / startup providers (e.g. +500ms handler)
-        mainHandler.post { installFiamLoaderNow(appCtx) }
-        if (delayedInstallScheduled.compareAndSet(false, true)) {
-            mainHandler.postDelayed({ installFiamLoaderNow(appCtx) }, 600L)
+        ensureFiamCollectionAndLoader(appCtx)
+        // Upgrade Coil right after MainActivity.onCreate calls Coil.setImageLoader(factory)
+        // so we avoid creating and immediately discarding a duplicate ImageLoader + MemoryCache.
+        mainHandler.post {
+            installCoilUpgrade(appCtx)
+            ensureFiamCollectionAndLoader(appCtx)
         }
+        if (delayedInstallScheduled.compareAndSet(false, true)) {
+            mainHandler.postDelayed({ ensureFiamCollectionAndLoader(appCtx) }, 650L)
+            mainHandler.postDelayed({ ensureFiamCollectionAndLoader(appCtx) }, 1300L)
+            mainHandler.postDelayed({ ensureFiamCollectionAndLoader(appCtx) }, 2500L)
+        }
+    }
+
+    @JvmStatic
+    fun installCoilUpgrade(context: Context?) {
+        val appCtx = context?.applicationContext ?: return
+        if (!coilUpgraded.compareAndSet(false, true)) return
+        try {
+            val currentLoader = Coil.imageLoader(appCtx)
+            val upgraded = currentLoader.newBuilder()
+                .components {
+                    add(SvgDecoder.Factory())
+                    add(ResilientCoilInterceptor(appCtx))
+                }
+                .build()
+            Coil.setImageLoader(upgraded)
+            Log.d(TAG, "Upgraded Coil ImageLoader with SvgDecoder & resilient fallback")
+        } catch (t: Throwable) {
+            coilUpgraded.set(false)
+            Log.w(TAG, "Failed to upgrade Coil ImageLoader: ${t.message}")
+        }
+    }
+
+    private fun ensureFiamCollectionAndLoader(appCtx: Context) {
+        try {
+            val fiam = FirebaseInAppMessaging.getInstance()
+            if (fiam.isAutomaticDataCollectionEnabled) {
+                fiam.isAutomaticDataCollectionEnabled = false
+            }
+        } catch (_: Throwable) {
+        }
+        installFiamLoaderNow(appCtx)
     }
 
     private fun installGlideUpgrade(appCtx: Context) {
@@ -992,6 +1039,67 @@ internal object FiamImageLoaderHelper {
             val bytes = readBoundedBytes(source, MAX_DOWNLOAD_BYTES)
             val bmp = decodeSvgToBitmap(bytes) ?: return null
             return SimpleResource(BitmapDrawable(appContext.resources, bmp))
+        }
+    }
+
+    private class ResilientCoilInterceptor(
+        private val appContext: Context
+    ) : CoilInterceptor {
+        override suspend fun intercept(chain: CoilInterceptor.Chain): CoilImageResult {
+            val req = chain.request
+            val rawData = req.data
+            val rawUrl = when (rawData) {
+                is String -> rawData
+                is android.net.Uri -> rawData.toString()
+                else -> null
+            }
+
+            if (rawUrl.isNullOrBlank()) {
+                return chain.proceed(req)
+            }
+
+            val normalized = normalizeInitialUrl(rawUrl)
+            val isHttp = normalized.startsWith("http://", ignoreCase = true) ||
+                normalized.startsWith("https://", ignoreCase = true)
+            if (!isHttp) {
+                return chain.proceed(req)
+            }
+
+            val effectiveReq = if (normalized != rawUrl) {
+                req.newBuilder().data(normalized).build()
+            } else {
+                req
+            }
+
+            val result = chain.proceed(effectiveReq)
+            if (result !is CoilErrorResult) {
+                return result
+            }
+
+            val fallbackDrawable = try {
+                withContext(Dispatchers.IO) {
+                    val payload = fetchImageBytes(normalized)
+                    decodeDrawableSafely(
+                        context = appContext,
+                        bytes = payload.bytes,
+                        contentType = payload.contentType,
+                        urlHint = payload.finalUrl
+                    )
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Coil resilient fallback failed for url=$normalized: ${t.message}")
+                null
+            }
+
+            return if (fallbackDrawable != null) {
+                CoilSuccessResult(
+                    drawable = fallbackDrawable,
+                    request = effectiveReq,
+                    dataSource = CoilDataSource.NETWORK
+                )
+            } else {
+                result
+            }
         }
     }
 

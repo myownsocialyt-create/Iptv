@@ -91,4 +91,38 @@ class FiamImageLoaderHelperTest {
         assertEquals(2, FiamImageLoaderHelper.calculateInSampleSize(4000, 3000, maxDim = 1440))
         assertEquals(4, FiamImageLoaderHelper.calculateInSampleSize(8000, 6000, maxDim = 1440))
     }
+
+    @Test
+    fun notificationImageUrlNormalization_handlesCloudLinksQuotesAndBlanks() {
+        assertEquals(
+            "",
+            NotificationSyncBridge.normalizeNotificationImageUrl(null)
+        )
+        assertEquals(
+            "",
+            NotificationSyncBridge.normalizeNotificationImageUrl("   ")
+        )
+        assertEquals(
+            "https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrStUvWxYz",
+            NotificationSyncBridge.normalizeNotificationImageUrl(
+                " 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=drive_link' "
+            )
+        )
+        assertEquals(
+            "https://www.dropbox.com/s/xyz/hero.svg?raw=1",
+            NotificationSyncBridge.normalizeNotificationImageUrl(
+                "https://www.dropbox.com/s/xyz/hero.svg?dl=0"
+            )
+        )
+        assertEquals(
+            "https://raw.githubusercontent.com/org/app/main/banner.png",
+            NotificationSyncBridge.normalizeNotificationImageUrl(
+                "https://github.com/org/app/blob/main/banner.png"
+            )
+        )
+        assertEquals(
+            "https://cdn.example.com/notify.webp",
+            NotificationSyncBridge.normalizeNotificationImageUrl("//cdn.example.com/notify.webp")
+        )
+    }
 }

@@ -11,6 +11,14 @@ media3 = "1.5.0"
 room = "2.6.1"
 okhttp = "4.12.0"
 playServicesAds = "23.6.0"
+ump = "3.1.0"
+mediationFacebook = "6.18.0.0"
+mediationApplovin = "13.0.1.0"
+mediationVungle = "7.4.0.0"
+mediationUnity = "4.12.0.0"
+mediationInmobi = "10.7.5.0"
+mediationFyber = "8.3.4.0"
+mediationIronsource = "8.5.0.1"
 junit = "4.13.2"
 junitVersion = "1.2.1"
 espressoCore = "3.6.1"
@@ -37,6 +45,14 @@ androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = 
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 play-services-ads = { group = "com.google.android.gms", name = "play-services-ads", version.ref = "playServicesAds" }
+user-messaging-platform = { group = "com.google.android.ump", name = "user-messaging-platform", version.ref = "ump" }
+mediation-facebook = { group = "com.google.ads.mediation", name = "facebook", version.ref = "mediationFacebook" }
+mediation-applovin = { group = "com.google.ads.mediation", name = "applovin", version.ref = "mediationApplovin" }
+mediation-vungle = { group = "com.google.ads.mediation", name = "vungle", version.ref = "mediationVungle" }
+mediation-unity = { group = "com.google.ads.mediation", name = "unity", version.ref = "mediationUnity" }
+mediation-inmobi = { group = "com.google.ads.mediation", name = "inmobi", version.ref = "mediationInmobi" }
+mediation-fyber = { group = "com.google.ads.mediation", name = "fyber", version.ref = "mediationFyber" }
+mediation-ironsource = { group = "com.google.ads.mediation", name = "ironsource", version.ref = "mediationIronsource" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }

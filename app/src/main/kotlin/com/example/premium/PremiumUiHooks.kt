@@ -169,9 +169,6 @@ object PremiumUiHooks {
     @Volatile
     private var lastLiveRestVersion: String = ""
 
-    @Volatile
-    private var lastAppliedAdConfigSignature: String? = null
-
     private val observedViewModels = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
     private val observedDerivedFlowViewModels = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
     private val attachedPlayWhenReadyPlayers = Collections.newSetFromMap(WeakHashMap<ExoPlayer, Boolean>())
@@ -245,6 +242,15 @@ object PremiumUiHooks {
 
     @Volatile
     private var channelCopyDefaultMethod: java.lang.reflect.Method? = null
+
+    @Volatile
+    private var channelGetPlaylistNameMethod: java.lang.reflect.Method? = null
+
+    @Volatile
+    private var channelGetCategoryMethod: java.lang.reflect.Method? = null
+
+    @Volatile
+    private var channelGetStreamUrlMethod: java.lang.reflect.Method? = null
 
     private val stateLock = Any()
 
@@ -425,6 +431,7 @@ object PremiumUiHooks {
             com.example.data.repository.ChannelDiskCache.initAndPrewarm(activity.applicationContext)
             currentActivityRef = WeakReference(activity)
             ensureLifecycleCallbacks(activity)
+            PlayStoreUpdatePrompt.onMainActivityCreated(activity)
             NotificationSyncBridge.onActivityCreatedOrStarted(activity)
             NotificationSyncBridge.syncRemoteSourcesNow(activity)
             checkRemoteMinimumVersion(activity)
@@ -437,9 +444,6 @@ object PremiumUiHooks {
                         enforceFreeTierLimitsIfNeeded(activity)
                     }
                 }
-            }
-            if (!PremiumManager.isPremium(activity)) {
-                enforceFreeTierLimitsIfNeeded(activity)
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Error in onMainActivityCreate", t)
@@ -2315,18 +2319,18 @@ object PremiumUiHooks {
                 @Suppress("DEPRECATION")
                 pkgInfo.versionCode.toLong()
             }
-            if (pkgCode > 0L) pkgCode else maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 8L)
+            if (pkgCode > 0L) pkgCode else maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 9L)
         } catch (_: Throwable) {
-            maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 8L)
+            maxOf(com.example.BuildConfig.VERSION_CODE.toLong(), 9L)
         }
     }
 
     private fun getCurrentAppVersionName(context: Context): String {
         return try {
             val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            pkgInfo.versionName ?: com.example.BuildConfig.VERSION_NAME
+            pkgInfo.versionName?.trim().orEmpty().ifEmpty { "1.4.0" }
         } catch (_: Throwable) {
-            com.example.BuildConfig.VERSION_NAME
+            "1.4.0"
         }
     }
 
@@ -2686,6 +2690,7 @@ object PremiumUiHooks {
                         }
                     }
                     NotificationSyncBridge.onRemoteConfigSdkReceived(ctx, frc)
+                    RemoteAdConfigSync.applyFromFirebaseRemoteConfig(ctx, frc)
                 } catch (_: Throwable) {
                 }
 
@@ -2774,38 +2779,7 @@ object PremiumUiHooks {
 
                         // Also sync Show_ads and Ad Unit IDs from live Remote Config entries
                         try {
-                            val showAdsRaw = cleanRemoteConfigValue(
-                                entries.optString("Show_ads", entries.optString("show_ads", "true"))
-                            ).lowercase(Locale.US)
-                            val showAds = showAdsRaw in listOf("true", "1", "yes", "on")
-                            val pubIdRaw = cleanRemoteConfigValue(
-                                entries.optString("Pub_id", entries.optString("pub_id", ""))
-                            ).ifEmpty { "ca-app-pub-3940256099942544~3347511713" }
-                            val appOpenRaw = cleanRemoteConfigValue(
-                                entries.optString("App_open", entries.optString("app_open", ""))
-                            ).ifEmpty { "ca-app-pub-3940256099942544/9257395921" }
-                            val interRaw = cleanRemoteConfigValue(
-                                entries.optString("Interstitial", entries.optString("interstitial", ""))
-                            ).ifEmpty { "ca-app-pub-3940256099942544/1033173712" }
-                            val nativeRaw = cleanRemoteConfigValue(
-                                entries.optString("Native", entries.optString("native", ""))
-                            ).ifEmpty { "ca-app-pub-3940256099942544/2247696110" }
-
-                            val configSignature = "$showAds|$pubIdRaw|$appOpenRaw|$interRaw|$nativeRaw"
-                            if (configSignature != lastAppliedAdConfigSignature) {
-                                lastAppliedAdConfigSignature = configSignature
-                                val rcClass = Class.forName("com.example.fcm.HypnotixRemoteAdConfig")
-                                val applyMethod = rcClass.getMethod(
-                                    "applyToManagers",
-                                    Context::class.java,
-                                    Boolean::class.javaPrimitiveType,
-                                    String::class.java,
-                                    String::class.java,
-                                    String::class.java,
-                                    String::class.java
-                                )
-                                applyMethod.invoke(null, ctx, showAds, pubIdRaw, appOpenRaw, interRaw, nativeRaw)
-                            }
+                            RemoteAdConfigSync.applyFromJson(ctx, entries)
                         } catch (t: Throwable) {
                             Log.w(TAG, "Failed applying ad config from direct REST fetch", t)
                         }
@@ -2907,7 +2881,36 @@ object PremiumUiHooks {
         return true
     }
 
+    private fun getCachedChannelString(channel: Any, methodName: String): String {
+        val cached = when (methodName) {
+            "getPlaylistName" -> channelGetPlaylistNameMethod
+            "getCategory" -> channelGetCategoryMethod
+            "getStreamUrl" -> channelGetStreamUrlMethod
+            else -> null
+        }
+        val method = cached ?: try {
+            channel.javaClass.getMethod(methodName).also { m ->
+                m.isAccessible = true
+                when (methodName) {
+                    "getPlaylistName" -> channelGetPlaylistNameMethod = m
+                    "getCategory" -> channelGetCategoryMethod = m
+                    "getStreamUrl" -> channelGetStreamUrlMethod = m
+                }
+            }
+        } catch (_: Throwable) {
+            return ""
+        }
+        return try {
+            (method.invoke(channel) as? String).orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
     private fun copyChannelWithPlaylistTitle(channel: Any, playlistTitle: String): Any {
+        if (getCachedChannelString(channel, "getPlaylistName") == playlistTitle) {
+            return channel
+        }
         try {
             var method = channelCopyDefaultMethod
             if (method == null) {
@@ -2947,7 +2950,7 @@ object PremiumUiHooks {
         if (channels.size <= 2) return channels
         val byCategory = LinkedHashMap<String, ArrayList<Any>>()
         for (ch in channels) {
-            val cat = (safeCall(ch, "getCategory") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: "General"
+            val cat = getCachedChannelString(ch, "getCategory").trim().takeIf { it.isNotEmpty() } ?: "General"
             byCategory.getOrPut(cat) { ArrayList() }.add(ch)
         }
         if (byCategory.size <= 1) return channels
@@ -3065,14 +3068,19 @@ object PremiumUiHooks {
 
             // 4. Round-robin mix across all active playlists and deduplicate by streamUrl
             outList.clear()
-            val seenUrls = HashSet<String>()
-            val maxBucketSize = activePlaylistBuckets.maxOfOrNull { it.size } ?: 0
+            var totalBucketSize = 0
+            var maxBucketSize = 0
+            for (bucket in activePlaylistBuckets) {
+                totalBucketSize += bucket.size
+                if (bucket.size > maxBucketSize) maxBucketSize = bucket.size
+            }
+            val seenUrls = HashSet<String>(minOf((totalBucketSize * 4) / 3 + 16, 65_536))
 
             for (i in 0 until maxBucketSize) {
                 for (bucket in activePlaylistBuckets) {
                     if (i < bucket.size) {
                         val ch = bucket[i]
-                        val streamUrl = (safeCall(ch, "getStreamUrl") as? String)?.trim() ?: ""
+                        val streamUrl = getCachedChannelString(ch, "getStreamUrl").trim()
                         val key = if (streamUrl.isNotEmpty()) streamUrl else ch.hashCode().toString()
                         if (seenUrls.add(key)) {
                             outList.add(ch)
@@ -3080,6 +3088,8 @@ object PremiumUiHooks {
                     }
                 }
             }
+        } catch (oom: OutOfMemoryError) {
+            Log.w(TAG, "buildMixedAllPlaylistsChannels hit low memory; keeping existing list", oom)
         } catch (t: Throwable) {
             Log.e(TAG, "buildMixedAllPlaylistsChannels failed; keeping existing list", t)
         }
@@ -3375,7 +3385,7 @@ object PremiumUiHooks {
         }
     }
 
-    private fun isMainActivity(act: Activity?): Boolean {
+    internal fun isMainActivity(act: Activity?): Boolean {
         return act != null && act.javaClass.name == "com.example.MainActivity"
     }
 
@@ -3394,7 +3404,7 @@ object PremiumUiHooks {
         }
     }
 
-    private fun isFullScreenOrOpenAdActive(): Boolean {
+    internal fun isFullScreenOrOpenAdActive(): Boolean {
         return try {
             val inStreamCls = Class.forName("com.example.ad.InStreamAdManager")
             val inStreamInst = inStreamCls.getField("INSTANCE").get(null)
@@ -4542,6 +4552,7 @@ object PremiumUiHooks {
             PremiumManager.init(context)
             syncCachedAppColors(isAppInDarkMode(context, discoverViewModelIfNeeded()))
             checkRemoteMinimumVersion(context)
+            unwrapActivity(context)?.let { PlayStoreUpdatePrompt.ensureCheckScheduled(it) }
             while (true) {
                 delay(2000L)
                 NotificationSyncBridge.pollLocalTrayAndPrefs(context)

@@ -20,6 +20,10 @@
     <uses-permission android:name="android.permission.ACCESS_ADSERVICES_ATTRIBUTION" />
     <uses-permission android:name="android.permission.ACCESS_ADSERVICES_TOPICS" /> <!-- Android package visibility setting -->
     <queries>
+        <package android:name="com.android.vending" />
+        <intent>
+            <action android:name="com.google.android.play.core.install.BIND_UPDATE_SERVICE" />
+        </intent>
         <intent>
             <action android:name="com.android.vending.billing.InAppBillingService.BIND" />
         </intent>
@@ -100,7 +104,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Hypnotix"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:usesCleartextTraffic="true" >
+        android:usesCleartextTraffic="true"
+        android:largeHeap="true" >
 
         <!-- Default Status Bar Notification Icon, Red Theme Color & Channel -->
         <meta-data
@@ -118,16 +123,16 @@
             android:name="com.google.android.play.billingclient.version"
             android:value="8.0.0" />
 
-        <!-- Google AdMob Application ID (Official Sample/Test ID) -->
+        <!-- Google AdMob Application ID -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-3940256099942544~3347511713" />
+            android:value="ca-app-pub-8212461864193378~6420431439" />
         <meta-data
             android:name="firebase_analytics_collection_deactivated"
-            android:value="false" />
+            android:value="true" />
         <meta-data
             android:name="firebase_analytics_collection_enabled"
-            android:value="true" />
+            android:value="false" />
         <meta-data
             android:name="firebase_messaging_auto_init_enabled"
             android:value="true" />

@@ -31,6 +31,17 @@ fun PersistentLazyColumn(
     userScrollEnabled: Boolean = true,
     content: LazyListScope.() -> Unit
 ) {
+    val isSettingsLazyColumn = content.javaClass.name.startsWith("com.example.ui.screens.SettingsScreenKt")
+    val resolvedContent: LazyListScope.() -> Unit = if (isSettingsLazyColumn) {
+        {
+            content()
+            item(key = "section_check_updates") {
+                com.example.premium.RenderSettingsCheckUpdatesSection()
+            }
+        }
+    } else {
+        content
+    }
     LazyColumn(
         modifier = modifier,
         state = state,
@@ -40,7 +51,7 @@ fun PersistentLazyColumn(
         horizontalAlignment = horizontalAlignment,
         flingBehavior = flingBehavior,
         userScrollEnabled = userScrollEnabled,
-        content = content
+        content = resolvedContent
     )
 }
 

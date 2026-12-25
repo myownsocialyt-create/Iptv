@@ -59,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -716,6 +718,22 @@ object SplitPortraitHooks {
         val currentPlaylistTitleRaw = (invokeNoArg(currentPlaylist, "getTitle") as? String) ?: ""
         val activeChannelId = (invokeNoArg(activeChannel, "getId") as? String)?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
 
+        if (PremiumManager.isAdsAllowed()) {
+            val adConfigRevision by RemoteAdConfigSync.nativeAdConfigRevision
+            val rootView = LocalView.current
+            var lastHandledRevision by remember { mutableIntStateOf(adConfigRevision) }
+            val channelKey = activeChannelId.ifEmpty { "split_default" }
+            LaunchedEffect(channelKey, adConfigRevision) {
+                val revChanged = adConfigRevision != lastHandledRevision
+                lastHandledRevision = adConfigRevision
+                RemoteAdConfigSync.recoverSplitNativeAdIfNeeded(
+                    context = context,
+                    rootView = rootView,
+                    forceReloadForRevisionChange = revChanged
+                )
+            }
+        }
+
         val isXtreamUrl = currentPlaylistUrl.startsWith("xtream_account://")
         val isXtreamId = currentPlaylistId.startsWith("xtream_")
         val isXtreamTitle = currentPlaylistTitleRaw.startsWith("Xtream:", ignoreCase = true)
@@ -942,19 +960,6 @@ object SplitPortraitHooks {
                                 )
                             }
 
-                            if (indiaSource != null && indiaAvailable) {
-                                val isSelected = currentPlaylistId == "preset_india"
-                                PlaylistDropdownOption(
-                                    label = "🇮🇳  ${AppUiTranslator.t("India Channels")}",
-                                    isSelected = isSelected,
-                                    palette = palette,
-                                    onClick = {
-                                        showPlaylistMenu = false
-                                        onSelectPlaylist?.invoke(indiaSource)
-                                    }
-                                )
-                            }
-
                             if (globalSource != null && globalAvailable) {
                                 val isSelected = currentPlaylistId == "preset_global"
                                 PlaylistDropdownOption(
@@ -964,6 +969,19 @@ object SplitPortraitHooks {
                                     onClick = {
                                         showPlaylistMenu = false
                                         onSelectPlaylist?.invoke(globalSource)
+                                    }
+                                )
+                            }
+
+                            if (indiaSource != null && indiaAvailable) {
+                                val isSelected = currentPlaylistId == "preset_india"
+                                PlaylistDropdownOption(
+                                    label = "🇮🇳  ${AppUiTranslator.t("India Channels")}",
+                                    isSelected = isSelected,
+                                    palette = palette,
+                                    onClick = {
+                                        showPlaylistMenu = false
+                                        onSelectPlaylist?.invoke(indiaSource)
                                     }
                                 )
                             }

@@ -124,11 +124,13 @@
 -keep class com.example.premium.HybridCastManager { *; }
 -keep class com.example.premium.NotificationSyncBridge { *; }
 -keep class com.example.premium.PlayStoreUpdatePrompt { *; }
+-keep class com.example.premium.SettingsUpdateSectionKt { *; }
 -keep class com.example.premium.XtreamHeaderHook { *; }
 -keep class com.example.premium.XtreamDemoHook { *; }
 -keep class com.example.premium.HomeChannelCardHook { *; }
 -keep class com.example.premium.AppUiTranslator { *; }
 -keep class com.example.premium.FiamImageLoaderHelper { *; }
+-keep class com.example.premium.AdBiddingManager { *; }
 -keep class com.example.player.StreamOfflineOverlayHook { *; }
 -keep class androidx.compose.foundation.lazy.LazyDslKx { *; }
 -keep class androidx.compose.foundation.lazy.grid.LazyGridDslKx { *; }

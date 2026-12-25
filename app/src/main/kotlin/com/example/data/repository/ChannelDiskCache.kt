@@ -13,6 +13,7 @@ import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
+import java.lang.ref.SoftReference
 import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -50,7 +51,8 @@ object ChannelDiskCache {
     private const val CACHE_DIR_NAME = "channel_disk_cache"
     private const val FILE_MAGIC = 0x48504348 // "HPCH"
     private const val FILE_VERSION = 1
-    private const val MAX_CHANNEL_COUNT = 500_000
+    private const val MAX_CHANNEL_COUNT = 100_000
+    private const val MAX_TOTAL_HYDRATED_CHANNELS = 50_000
     private const val MAX_STRING_BYTES = 1_048_576
 
     internal const val FRESH_TTL_MS = 30L * 60L * 1000L // 30 minutes
@@ -92,7 +94,8 @@ object ChannelDiskCache {
     @Volatile
     private var overrideCacheDir: File? = null
 
-    private val prewarmedPlaylists = ConcurrentHashMap<String, HydratedCacheEntry>()
+    private val prewarmedPlaylists = ConcurrentHashMap<String, SoftReference<HydratedCacheEntry>>()
+    private val playlistReadLocks = ConcurrentHashMap<String, Any>()
     private val lastSavedAtByKey = ConcurrentHashMap<String, Long>()
     private val forceRefreshByUrl = ConcurrentHashMap<String, Long>()
     private val forceRefreshAllAtMs = AtomicLong(0L)
@@ -157,13 +160,19 @@ object ChannelDiskCache {
                 prefs.getString("selected_playlist_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let { urls.add(it) }
                 prefs.getString("channel_selected_playlist_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let { urls.add(it) }
                 for (url in urls) {
-                    if (!prewarmedPlaylists.containsKey(url)) {
-                        readPlaylistHydrated(url)?.let { entry ->
-                            prewarmedPlaylists[url] = entry
-                            lastSavedAtByKey[url] = entry.savedAtMs
+                    val lock = playlistReadLocks.computeIfAbsent(url) { Any() }
+                    synchronized(lock) {
+                        if (prewarmedPlaylists[url]?.get() == null) {
+                            readPlaylistHydrated(url)?.let { entry ->
+                                prewarmedPlaylists[url] = SoftReference(entry)
+                                lastSavedAtByKey[url] = entry.savedAtMs
+                            }
                         }
                     }
                 }
+            } catch (oom: OutOfMemoryError) {
+                prewarmedPlaylists.clear()
+                safeLogWarn("Prewarm skipped due to low memory", oom)
             } catch (t: Throwable) {
                 safeLogWarn("Prewarm failed", t)
             }
@@ -273,18 +282,25 @@ object ChannelDiskCache {
                     cachedList = mem
                     cachedSavedAtMs = lastSavedAtByKey[url] ?: System.currentTimeMillis()
                 } else {
-                    val prewarmed = prewarmedPlaylists[url]
-                    val hydrated = prewarmed ?: withContext(Dispatchers.IO) { readPlaylistHydrated(url) }
-                    if (hydrated != null && hydrated.channels.isNotEmpty()) {
-                        cachedList = hydrated.channels
-                        cachedSavedAtMs = hydrated.savedAtMs
-                        cacheMap?.put(rawUrl, hydrated.channels)
-                        if (rawUrl != url) {
-                            cacheMap?.put(url, hydrated.channels)
+                val prewarmed = prewarmedPlaylists[url]?.get()
+                val hydrated = prewarmed ?: withContext(Dispatchers.IO) {
+                    val lock = playlistReadLocks.computeIfAbsent(url) { Any() }
+                    synchronized(lock) {
+                        prewarmedPlaylists[url]?.get() ?: readPlaylistHydrated(url)?.also { entry ->
+                            prewarmedPlaylists[url] = SoftReference(entry)
                         }
-                        prewarmedPlaylists[url] = hydrated
-                        lastSavedAtByKey[url] = hydrated.savedAtMs
                     }
+                }
+                if (hydrated != null && hydrated.channels.isNotEmpty()) {
+                    cachedList = hydrated.channels
+                    cachedSavedAtMs = hydrated.savedAtMs
+                    cacheMap?.put(rawUrl, hydrated.channels)
+                    if (rawUrl != url) {
+                        cacheMap?.put(url, hydrated.channels)
+                    }
+                    prewarmedPlaylists.remove(url)
+                    lastSavedAtByKey[url] = hydrated.savedAtMs
+                }
                 }
             }
 
@@ -351,7 +367,7 @@ object ChannelDiskCache {
                         val fallbackDisk = withContext(Dispatchers.IO) { readPlaylistHydrated(url) }
                         if (fallbackDisk != null && fallbackDisk.channels.isNotEmpty()) {
                             cacheMap?.put(rawUrl, fallbackDisk.channels)
-                            prewarmedPlaylists[url] = fallbackDisk
+                            prewarmedPlaylists.remove(url)
                             emit(fallbackDisk.channels)
                         } else if (!lastFallbackEmitted.isNullOrEmpty()) {
                             emit(lastFallbackEmitted!!)
@@ -601,7 +617,7 @@ object ChannelDiskCache {
     private fun persistPlaylistAsync(url: String, channels: List<Any>) {
         val now = System.currentTimeMillis()
         lastSavedAtByKey[url] = now
-        prewarmedPlaylists[url] = HydratedCacheEntry(channels, now)
+        prewarmedPlaylists[url] = SoftReference(HydratedCacheEntry(channels, now))
         writeEntryAsync(PLAYLIST_PREFIX, url, channels, now)
     }
 
@@ -613,10 +629,63 @@ object ChannelDiskCache {
         allowEmpty: Boolean = false
     ) {
         if (channels.isEmpty() && !allowEmpty) return
-        val records = channels.mapNotNull { toChannelRecord(it) }
-        if (records.isEmpty() && !allowEmpty) return
+        val snapshot = ArrayList(channels)
         ioScope.launch {
-            writeRawEntry(prefix, key, RawCacheEntry(key, savedAtMs, records))
+            writeChannelsStreaming(prefix, key, snapshot, savedAtMs, allowEmpty)
+        }
+    }
+
+    private fun writeChannelsStreaming(
+        prefix: String,
+        key: String,
+        channels: List<Any>,
+        savedAtMs: Long,
+        allowEmpty: Boolean
+    ): Boolean {
+        if (channels.isEmpty() && !allowEmpty) return false
+        if (!ensureChannelReflection()) return false
+        val dir = resolveCacheDir() ?: return false
+        val target = File(dir, buildFileName(prefix, key))
+        val tmp = File(dir, target.name + ".tmp")
+        return try {
+            DataOutputStream(BufferedOutputStream(FileOutputStream(tmp), 32 * 1024)).use { out ->
+                out.writeInt(FILE_MAGIC)
+                out.writeInt(FILE_VERSION)
+                out.writeLong(savedAtMs)
+                writeNullableString(out, key)
+                out.writeInt(channels.size)
+                for (ch in channels) {
+                    writeNullableString(out, (getterId?.invoke(ch) as? String).orEmpty())
+                    writeNullableString(out, (getterName?.invoke(ch) as? String).orEmpty())
+                    writeNullableString(out, getterLogoUrl?.invoke(ch) as? String)
+                    writeNullableString(out, (getterCategory?.invoke(ch) as? String).orEmpty())
+                    writeNullableString(out, (getterLanguage?.invoke(ch) as? String).orEmpty())
+                    writeNullableString(out, (getterCountry?.invoke(ch) as? String).orEmpty())
+                    writeNullableString(out, (getterStreamUrl?.invoke(ch) as? String).orEmpty())
+                    out.writeBoolean((getterIsFavorite?.invoke(ch) as? Boolean) == true)
+                    writeNullableString(out, (getterPlaylistName?.invoke(ch) as? String).orEmpty())
+                    writeNullableString(out, getterUserAgent?.invoke(ch) as? String)
+                    writeNullableString(out, getterReferer?.invoke(ch) as? String)
+                    out.writeBoolean((getterIsMovieOrVod?.invoke(ch) as? Boolean) == true)
+                }
+                out.flush()
+            }
+            if (!tmp.renameTo(target)) {
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                    return false
+                }
+            }
+            true
+        } catch (oom: OutOfMemoryError) {
+            try { tmp.delete() } catch (_: Throwable) {}
+            safeLogWarn("writeChannelsStreaming skipped due to low memory", oom)
+            false
+        } catch (t: Throwable) {
+            try { tmp.delete() } catch (_: Throwable) {}
+            safeLogWarn("writeChannelsStreaming failed", t)
+            false
         }
     }
 
@@ -628,17 +697,25 @@ object ChannelDiskCache {
             val files = dir.listFiles { f ->
                 f.isFile && f.name.startsWith(PLAYLIST_PREFIX) && f.name.endsWith(FILE_EXT)
             } ?: return@withContext
+            var totalLoaded = 0
+            for (value in cacheMap.values) {
+                if (value is Collection<*>) totalLoaded += value.size
+            }
             for (file in files) {
+                if (totalLoaded >= MAX_TOTAL_HYDRATED_CHANNELS) break
                 try {
-                    val raw = readRawFile(file) ?: continue
-                    if (raw.sourceKey.isEmpty() || raw.records.isEmpty()) continue
-                    if (getNonEmptyList(cacheMap[raw.sourceKey]) != null) continue
-                    val hydrated = raw.records.mapNotNull { fromChannelRecord(it) }
-                    if (hydrated.isNotEmpty()) {
-                        cacheMap[raw.sourceKey] = hydrated
-                        prewarmedPlaylists[raw.sourceKey] = HydratedCacheEntry(hydrated, raw.savedAtMs)
-                        lastSavedAtByKey[raw.sourceKey] = raw.savedAtMs
-                    }
+                    val result = readFileHydrated(file, allowEmpty = false) ?: continue
+                    val (sourceKey, entry) = result
+                    if (sourceKey.isEmpty() || entry.channels.isEmpty()) continue
+                    if (getNonEmptyList(cacheMap[sourceKey]) != null) continue
+                    cacheMap[sourceKey] = entry.channels
+                    totalLoaded += entry.channels.size
+                    prewarmedPlaylists.remove(sourceKey)
+                    lastSavedAtByKey[sourceKey] = entry.savedAtMs
+                } catch (oom: OutOfMemoryError) {
+                    prewarmedPlaylists.clear()
+                    safeLogWarn("Hydrate stopped due to low memory at ${file.name}", oom)
+                    break
                 } catch (t: Throwable) {
                     safeLogWarn("Hydrate failed for ${file.name}", t)
                 }
@@ -665,19 +742,81 @@ object ChannelDiskCache {
     }
 
     private fun readEntryHydrated(prefix: String, key: String): HydratedCacheEntry? {
-        val raw = readRawEntry(prefix, key) ?: return null
-        if (raw.records.isEmpty()) return null
-        val hydrated = raw.records.mapNotNull { fromChannelRecord(it) }
-        if (hydrated.isEmpty()) return null
-        return HydratedCacheEntry(hydrated, raw.savedAtMs)
+        val dir = resolveCacheDir() ?: return null
+        val file = File(dir, buildFileName(prefix, key))
+        return readFileHydrated(file, allowEmpty = false)?.second
     }
 
     private fun readEntryHydratedAllowEmpty(prefix: String, key: String): HydratedCacheEntry? {
-        val raw = readRawEntry(prefix, key) ?: return null
-        if (raw.records.isEmpty()) return HydratedCacheEntry(emptyList(), raw.savedAtMs)
-        val hydrated = raw.records.mapNotNull { fromChannelRecord(it) }
-        if (hydrated.isEmpty()) return null
-        return HydratedCacheEntry(hydrated, raw.savedAtMs)
+        val dir = resolveCacheDir() ?: return null
+        val file = File(dir, buildFileName(prefix, key))
+        return readFileHydrated(file, allowEmpty = true)?.second
+    }
+
+    private fun readFileHydrated(file: File, allowEmpty: Boolean): Pair<String, HydratedCacheEntry>? {
+        if (!file.isFile || file.length() < 16L) return null
+        if (!ensureChannelReflection()) return null
+        val ctor = channelCtor ?: return null
+        return try {
+            DataInputStream(BufferedInputStream(FileInputStream(file), 32 * 1024)).use { input ->
+                val magic = input.readInt()
+                if (magic != FILE_MAGIC) return null
+                val version = input.readInt()
+                if (version != FILE_VERSION) return null
+                val savedAtMs = input.readLong()
+                val sourceKey = readNullableString(input) ?: ""
+                val count = input.readInt()
+                if (count < 0 || count > MAX_CHANNEL_COUNT) return null
+                if (count == 0) {
+                    return if (allowEmpty) {
+                        sourceKey to HydratedCacheEntry(emptyList(), savedAtMs)
+                    } else {
+                        null
+                    }
+                }
+                val channels = ArrayList<Any>(minOf(count, 16_384))
+                for (i in 0 until count) {
+                    val id = readNullableString(input) ?: ""
+                    val name = readNullableString(input) ?: ""
+                    val logoUrl = readNullableString(input)
+                    val category = readNullableString(input) ?: ""
+                    val language = readNullableString(input) ?: ""
+                    val country = readNullableString(input) ?: ""
+                    val streamUrl = readNullableString(input) ?: ""
+                    val isFavorite = input.readBoolean()
+                    val playlistName = readNullableString(input) ?: ""
+                    val userAgent = readNullableString(input)
+                    val referer = readNullableString(input)
+                    val isMovieOrVod = input.readBoolean()
+                    val ch = ctor.newInstance(
+                        id,
+                        name,
+                        logoUrl,
+                        category,
+                        language,
+                        country,
+                        streamUrl,
+                        isFavorite,
+                        playlistName,
+                        userAgent,
+                        referer,
+                        isMovieOrVod
+                    )
+                    if (ch != null) {
+                        channels.add(ch)
+                    }
+                }
+                if (channels.isEmpty() && !allowEmpty) return null
+                sourceKey to HydratedCacheEntry(channels, savedAtMs)
+            }
+        } catch (oom: OutOfMemoryError) {
+            prewarmedPlaylists.clear()
+            safeLogWarn("readFileHydrated stopped due to low memory: ${file.name}", oom)
+            null
+        } catch (t: Throwable) {
+            safeLogWarn("readFileHydrated failed: ${file.name}", t)
+            null
+        }
     }
 
     internal fun writeRawEntry(prefix: String, key: String, entry: RawCacheEntry): Boolean {
@@ -743,7 +882,7 @@ object ChannelDiskCache {
                 val sourceKey = readNullableString(input) ?: ""
                 val count = input.readInt()
                 if (count < 0 || count > MAX_CHANNEL_COUNT) return null
-                val records = ArrayList<ChannelRecord>(count)
+                val records = ArrayList<ChannelRecord>(minOf(count, 16_384))
                 for (i in 0 until count) {
                     val id = readNullableString(input) ?: ""
                     val name = readNullableString(input) ?: ""

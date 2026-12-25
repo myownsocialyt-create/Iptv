@@ -25,8 +25,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,7 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
@@ -416,6 +419,7 @@ object HomeChannelCardHook {
                 contentAlignment = Alignment.Center
             ) {
                 if (logoUrl.isNotBlank()) {
+                    var logoLoaded by remember(logoUrl) { mutableStateOf(false) }
                     val request = remember(logoUrl, context) {
                         ImageRequest.Builder(context)
                             .data(logoUrl)
@@ -430,25 +434,21 @@ object HomeChannelCardHook {
                             .allowHardware(true)
                             .build()
                     }
-                    SubcomposeAsyncImage(
+                    if (!logoLoaded) {
+                        CompactMonogramFallback(
+                            monogram = monogram,
+                            seed = channelName
+                        )
+                    }
+                    AsyncImage(
                         model = request,
                         contentDescription = channelName,
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                         contentScale = ContentScale.Fit,
-                        error = {
-                            CompactMonogramFallback(
-                                monogram = monogram,
-                                seed = channelName
-                            )
-                        },
-                        loading = {
-                            CompactMonogramFallback(
-                                monogram = monogram,
-                                seed = channelName
-                            )
-                        }
+                        onSuccess = { logoLoaded = true },
+                        onError = { logoLoaded = false }
                     )
                 } else {
                     CompactMonogramFallback(

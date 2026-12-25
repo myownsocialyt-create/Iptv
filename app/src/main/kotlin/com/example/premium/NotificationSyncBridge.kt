@@ -57,7 +57,7 @@ internal object NotificationSyncBridge {
     private const val MAX_NOTIFICATIONS = 100
     private const val CONTENT_DEDUP_WINDOW_MS = 15L * 60L * 1000L
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefsLock = Any()
 
@@ -65,6 +65,7 @@ internal object NotificationSyncBridge {
     private val rtdbProbeCooldownUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val isReconcilingWrite = AtomicBoolean(false)
     private val initialized = AtomicBoolean(false)
+    private val helperInitialized = AtomicBoolean(false)
 
     @Volatile
     private var appContext: Context? = null
@@ -169,11 +170,14 @@ internal object NotificationSyncBridge {
         appContext = ctx
         resolveReflection()
 
-        try {
-            helperInstance?.let { helper ->
-                ensureInitMethod?.invoke(helper, ctx)
+        if (helperInitialized.compareAndSet(false, true)) {
+            try {
+                helperInstance?.let { helper ->
+                    ensureInitMethod?.invoke(helper, ctx)
+                }
+            } catch (_: Throwable) {
+                helperInitialized.set(false)
             }
-        } catch (_: Throwable) {
         }
 
         if (initialized.compareAndSet(false, true)) {
@@ -511,18 +515,23 @@ internal object NotificationSyncBridge {
         }
 
         val now = System.currentTimeMillis()
-        if (!containsDuplicateRecord(records, id, title, message, now)) {
+        val normalizedImage = normalizeNotificationImageUrl(rawImage)
+        val existingDupIdx = findDuplicateRecordIndex(records, id, title, message, now)
+        if (existingDupIdx < 0) {
             records.add(
                 0,
                 NotifRecord(
                     id = id,
                     title = title,
                     message = message,
-                    imageUrl = rawImage.trim(),
+                    imageUrl = normalizedImage,
                     timestampMillis = now,
                     isRead = false
                 )
             )
+            modified = true
+        } else if (records[existingDupIdx].imageUrl.isBlank() && normalizedImage.isNotBlank()) {
+            records[existingDupIdx] = records[existingDupIdx].copy(imageUrl = normalizedImage)
             modified = true
         }
 
@@ -711,7 +720,9 @@ internal object NotificationSyncBridge {
                     val message = fsString(fields, "message", "Message", "body", "Body", "text", "description", "content")
                     if (title.isBlank() && message.isBlank()) continue
 
-                    val imageUrl = fsString(fields, "imageUrl", "image_url", "image", "icon", "banner")
+                    val imageUrl = normalizeNotificationImageUrl(
+                        fsString(fields, "imageUrl", "image_url", "image", "icon", "banner")
+                    )
                     val ts = fsTimestamp(fields, doc, "timestampMillis", "createdAt", "timestamp", "time")
 
                     activeIds.add(docId)
@@ -959,7 +970,7 @@ internal object NotificationSyncBridge {
         )
         if (pairedTitle.isNotBlank() || pairedMsg.isNotBlank()) {
             val pairedIdRaw = entries.optString("notification_id", "").trim()
-            val pairedImg = entries.optString("notification_image", "").trim()
+            val pairedImg = normalizeNotificationImageUrl(entries.optString("notification_image", ""))
             val id = if (pairedIdRaw.isNotEmpty()) {
                 "rc_$pairedIdRaw"
             } else {
@@ -1096,6 +1107,7 @@ internal object NotificationSyncBridge {
                     if (dupIdx >= 0) {
                         val old = records[dupIdx]
                         records[dupIdx] = active.copy(
+                            imageUrl = active.imageUrl.ifBlank { old.imageUrl },
                             timestampMillis = maxOf(old.timestampMillis, active.timestampMillis),
                             isRead = old.isRead
                         )
@@ -1377,7 +1389,8 @@ internal object NotificationSyncBridge {
                 if (rawTitle.isBlank() && rawMessage.isBlank()) continue
 
                 val title = rawTitle.ifBlank { "Hypnotix" }
-                val imageUrl = firstNonBlank(obj.optString("imageUrl", ""), obj.optString("image", ""))
+                val rawImg = firstNonBlank(obj.optString("imageUrl", ""), obj.optString("image", ""))
+                val imageUrl = normalizeNotificationImageUrl(rawImg)
                 val ts = obj.optLong("timestampMillis", System.currentTimeMillis())
                 val isRead = obj.optBoolean("isRead", false)
                 result.add(
@@ -1442,13 +1455,39 @@ internal object NotificationSyncBridge {
                 // Prefer non-SBN canonical ID (Firestore / RC / FCM) over local sbn_ mirror
                 if (existing.id.startsWith("sbn_") && !candidate.id.startsWith("sbn_")) {
                     final[existingIdx] = candidate.copy(
+                        imageUrl = candidate.imageUrl.ifBlank { existing.imageUrl },
                         timestampMillis = maxOf(existing.timestampMillis, candidate.timestampMillis),
+                        isRead = existing.isRead || candidate.isRead
+                    )
+                } else if (existing.imageUrl.isBlank() && candidate.imageUrl.isNotBlank()) {
+                    final[existingIdx] = existing.copy(
+                        imageUrl = candidate.imageUrl,
                         isRead = existing.isRead || candidate.isRead
                     )
                 }
             }
         }
         return final.take(MAX_NOTIFICATIONS)
+    }
+
+    private fun findDuplicateRecordIndex(
+        records: List<NotifRecord>,
+        id: String,
+        title: String,
+        message: String,
+        timestampMillis: Long
+    ): Int {
+        val sig = contentSignature(title, message)
+        for (i in records.indices) {
+            val item = records[i]
+            if (item.id == id) return i
+            if (contentSignature(item.title, item.message) == sig &&
+                abs(item.timestampMillis - timestampMillis) <= CONTENT_DEDUP_WINDOW_MS
+            ) {
+                return i
+            }
+        }
+        return -1
     }
 
     private fun containsDuplicateRecord(
@@ -1458,16 +1497,7 @@ internal object NotificationSyncBridge {
         message: String,
         timestampMillis: Long
     ): Boolean {
-        val sig = contentSignature(title, message)
-        for (item in records) {
-            if (item.id == id) return true
-            if (contentSignature(item.title, item.message) == sig &&
-                abs(item.timestampMillis - timestampMillis) <= CONTENT_DEDUP_WINDOW_MS
-            ) {
-                return true
-            }
-        }
-        return false
+        return findDuplicateRecordIndex(records, id, title, message, timestampMillis) >= 0
     }
 
     private fun isDeletedBySignature(item: NotifRecord, deletedSigs: Set<String>): Boolean {
@@ -1521,10 +1551,12 @@ internal object NotificationSyncBridge {
         )
         if (title.isBlank() && message.isBlank()) return null
 
-        val imageUrl = firstNonBlank(
-            obj.optString("imageUrl", ""),
-            obj.optString("image_url", ""),
-            obj.optString("image", "")
+        val imageUrl = normalizeNotificationImageUrl(
+            firstNonBlank(
+                obj.optString("imageUrl", ""),
+                obj.optString("image_url", ""),
+                obj.optString("image", "")
+            )
         )
         val tsRaw = obj.optLong("timestampMillis", 0L)
             .takeIf { it > 0L }
@@ -1538,6 +1570,10 @@ internal object NotificationSyncBridge {
             timestampMillis = tsRaw,
             isRead = false
         )
+    }
+
+    internal fun normalizeNotificationImageUrl(rawUrl: String?): String {
+        return FiamImageLoaderHelper.normalizeInitialUrl(rawUrl)
     }
 
     private fun parseIdList(raw: String): Set<String> {

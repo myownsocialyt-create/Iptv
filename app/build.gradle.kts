@@ -14,8 +14,8 @@ android {
         applicationId = "com.hypnotix.iptv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.3.0"
+        versionCode = 9
+        versionName = "1.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -78,7 +78,6 @@ tasks.matching { it.name == "dexBuilderDebug" }.configureEach {
     doLast {
         val outDir = layout.buildDirectory.dir("intermediates/project_dex_archive/debug/dexBuilderDebug/out").get().asFile
         File(outDir, "com/example/BuildConfig.dex").delete()
-        outDir.listFiles()?.filter { it.name.endsWith(".jar") }?.forEach { it.delete() }
     }
 }
 
@@ -112,7 +111,6 @@ tasks.matching { it.name == "dexBuilderRelease" }.configureEach {
     doLast {
         val outDir = layout.buildDirectory.dir("intermediates/project_dex_archive/release/dexBuilderRelease/out").get().asFile
         File(outDir, "com/example/BuildConfig.dex").delete()
-        outDir.listFiles()?.filter { it.name.endsWith(".jar") }?.forEach { it.delete() }
     }
 }
 
@@ -211,8 +209,16 @@ dependencies {
     compileOnly("com.github.bumptech.glide:glide:4.11.0")
     compileOnly("com.caverock:androidsvg-aar:1.4")
 
-    // Google Mobile Ads SDK
+    // Google Mobile Ads SDK + UMP Consent + Partner Bidding Mediation Adapters
     implementation(libs.play.services.ads)
+    implementation(libs.user.messaging.platform)
+    implementation(libs.mediation.facebook)
+    implementation(libs.mediation.applovin)
+    implementation(libs.mediation.vungle)
+    implementation(libs.mediation.unity)
+    implementation(libs.mediation.inmobi)
+    implementation(libs.mediation.fyber)
+    implementation(libs.mediation.ironsource)
 
     // Google Play Billing Library
     implementation("com.android.billingclient:billing-ktx:8.0.0")

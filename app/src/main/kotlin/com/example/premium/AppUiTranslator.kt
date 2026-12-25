@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
 import java.lang.ref.WeakReference
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Centralized multi-language runtime translator across all 8 app languages
@@ -41,6 +42,9 @@ object AppUiTranslator {
 
     @Volatile
     private var listeningContextRef: WeakReference<Context>? = null
+
+    @Volatile
+    private var cachedRuntimeVersionName: String? = null
 
     private val exactMap: HashMap<String, Map<String, String>> by lazy {
         HashMap<String, Map<String, String>>(420).apply {
@@ -105,6 +109,9 @@ object AppUiTranslator {
     fun syncFromContext(context: Context?) {
         if (context == null) return
         val appCtx = context.applicationContext ?: context
+        if (cachedRuntimeVersionName.isNullOrBlank()) {
+            cacheRuntimeVersionFromContext(appCtx)
+        }
         if (prefsListenerRef == null) {
             try {
                 val mainPrefs = appCtx.getSharedPreferences(PREFS_MAIN, Context.MODE_PRIVATE)
@@ -165,23 +172,63 @@ object AppUiTranslator {
         return translateInternal(text, currentCode)
     }
 
-    private val LEGACY_APP_VERSION_REGEX = Regex("""\bv?(?:1\.0\.0|1\.1\.0|1\.2\.0)\b""")
+    private const val FALLBACK_RUNTIME_VERSION_NAME = "1.4.0"
+    private val dynamicRegexCache = ConcurrentHashMap<String, Regex>()
+
+    private fun cachedRegex(pattern: String): Regex =
+        dynamicRegexCache.getOrPut(pattern) { Regex(pattern) }
+
+    private val LEGACY_APP_VERSION_REGEX = Regex("""\bv?(?:1\.0\.0|1\.1\.0|1\.2\.0|1\.3\.0)\b""")
+
+    private fun cacheRuntimeVersionFromContext(context: Context?): String? {
+        if (context == null) return null
+        return try {
+            val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+            val resolved = pkgInfo.versionName?.trim()?.takeIf { it.isNotEmpty() }
+            if (resolved != null) {
+                cachedRuntimeVersionName = resolved
+            }
+            resolved
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun resolveRuntimeVersionName(context: Context? = listeningContextRef?.get()): String {
+        val cached = cachedRuntimeVersionName
+        if (!cached.isNullOrBlank()) return cached
+
+        cacheRuntimeVersionFromContext(context)?.let { return it }
+
+        try {
+            val app = Class.forName("android.app.ActivityThread")
+                .getMethod("currentApplication")
+                .invoke(null) as? Context
+            cacheRuntimeVersionFromContext(app)?.let { return it }
+        } catch (_: Throwable) {
+        }
+
+        return FALLBACK_RUNTIME_VERSION_NAME
+    }
 
     internal fun normalizeAppVersionText(
         text: String,
-        currentVersionName: String = com.example.BuildConfig.VERSION_NAME
+        currentVersionName: String = resolveRuntimeVersionName()
     ): String {
         if (text.isEmpty()) return text
         val cleanVersion = currentVersionName.trim().removePrefix("v").removePrefix("V")
         if (cleanVersion.isEmpty()) return text
         return when {
-            text == "v1.1.0" || text == "v1.2.0" || text == "v1.0.0" -> "v$cleanVersion"
-            text == "1.1.0" || text == "1.2.0" || text == "1.0.0" -> cleanVersion
-            text.startsWith("v1.1.0 •") || text.startsWith("v1.2.0 •") || text.startsWith("v1.0.0 •") -> {
+            text == "v1.1.0" || text == "v1.2.0" || text == "v1.0.0" || text == "v1.3.0" -> "v$cleanVersion"
+            text == "1.1.0" || text == "1.2.0" || text == "1.0.0" || text == "1.3.0" -> cleanVersion
+            text.startsWith("v1.1.0 •") || text.startsWith("v1.2.0 •") || text.startsWith("v1.0.0 •") || text.startsWith("v1.3.0 •") -> {
                 val suffix = text.substringAfter("•")
                 "v$cleanVersion •$suffix"
             }
-            text.contains("Hypnotix by DataShield") && LEGACY_APP_VERSION_REGEX.containsMatchIn(text) -> {
+            (text.contains("Hypnotix by DataShield", ignoreCase = true) ||
+                text.contains("Hypnotix IPTV", ignoreCase = true) ||
+                text.contains("• Hypnotix", ignoreCase = true)) &&
+                LEGACY_APP_VERSION_REGEX.containsMatchIn(text) -> {
                 LEGACY_APP_VERSION_REGEX.replace(text) { match ->
                     if (match.value.startsWith("v", ignoreCase = true)) "v$cleanVersion" else cleanVersion
                 }
@@ -335,10 +382,10 @@ object AppUiTranslator {
         }
 
         // Count headers
-        Regex("^Channels \\((\\d+)\\)$").matchEntire(text)?.let {
+        cachedRegex("^Channels \\((\\d+)\\)$").matchEntire(text)?.let {
             return formatCountSuffix("Channels", it.groupValues[1], lang)
         }
-        Regex("^ADDED PLAYLISTS \\((\\d+)\\)$").matchEntire(text)?.let {
+        cachedRegex("^ADDED PLAYLISTS \\((\\d+)\\)$").matchEntire(text)?.let {
             val lbl = when (lang) {
                 "hi" -> "जोड़ी गई प्लेलिस्ट"
                 "es" -> "LISTAS AÑADIDAS"
@@ -351,7 +398,7 @@ object AppUiTranslator {
             }
             return "$lbl (${it.groupValues[1]})"
         }
-        Regex("^XTREAM ACCOUNTS \\((\\d+)\\)$").matchEntire(text)?.let {
+        cachedRegex("^XTREAM ACCOUNTS \\((\\d+)\\)$").matchEntire(text)?.let {
             val lbl = when (lang) {
                 "hi" -> "XTREAM खाते"
                 "es" -> "CUENTAS XTREAM"
@@ -364,7 +411,7 @@ object AppUiTranslator {
             }
             return "$lbl (${it.groupValues[1]})"
         }
-        Regex("^All Channels & Streams \\((\\d+)\\)$").matchEntire(text)?.let {
+        cachedRegex("^All Channels & Streams \\((\\d+)\\)$").matchEntire(text)?.let {
             val lbl = when (lang) {
                 "hi" -> "सभी चैनल और स्ट्रीम"
                 "es" -> "Todos los canales y streams"
@@ -377,7 +424,7 @@ object AppUiTranslator {
             }
             return "$lbl (${it.groupValues[1]})"
         }
-        Regex("^(\\d+) Available$").matchEntire(text)?.let {
+        cachedRegex("^(\\d+) Available$").matchEntire(text)?.let {
             val n = it.groupValues[1]
             return when (lang) {
                 "hi" -> "$n उपलब्ध"
@@ -390,14 +437,14 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^(\\d+) Channels$").matchEntire(text)?.let {
+        cachedRegex("^(\\d+) Channels$").matchEntire(text)?.let {
             val n = it.groupValues[1]
             val ch = lookup("Channels", lang) ?: "Channels"
             return "$n $ch"
         }
 
         // Empty search / playlist quoted templates
-        Regex("^No channels found in \"(.*)\"$").matchEntire(text)?.let {
+        cachedRegex("^No channels found in \"(.*)\"$").matchEntire(text)?.let {
             val q = translateInternal(it.groupValues[1], lang)
             return when (lang) {
                 "hi" -> "\"$q\" में कोई चैनल नहीं मिला"
@@ -410,7 +457,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^No channels matching \"(.*)\"$").matchEntire(text)?.let {
+        cachedRegex("^No channels matching \"(.*)\"$").matchEntire(text)?.let {
             val q = it.groupValues[1]
             return when (lang) {
                 "hi" -> "\"$q\" से मेल खाने वाला कोई चैनल नहीं"
@@ -423,7 +470,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^No channels found for \"(.*)\"$").matchEntire(text)?.let {
+        cachedRegex("^No channels found for \"(.*)\"$").matchEntire(text)?.let {
             val q = it.groupValues[1]
             return when (lang) {
                 "hi" -> "\"$q\" के लिए कोई चैनल नहीं मिला"
@@ -436,7 +483,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^No channels loaded for \"(.*)\"$").matchEntire(text)?.let {
+        cachedRegex("^No channels loaded for \"(.*)\"$").matchEntire(text)?.let {
             val q = it.groupValues[1]
             return when (lang) {
                 "hi" -> "\"$q\" के लिए कोई चैनल लोड नहीं हुआ"
@@ -449,7 +496,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^No custom playlists matching \"(.*)\"$").matchEntire(text)?.let {
+        cachedRegex("^No custom playlists matching \"(.*)\"$").matchEntire(text)?.let {
             val q = it.groupValues[1]
             return when (lang) {
                 "hi" -> "\"$q\" से मेल खाती कोई कस्टम प्लेलिस्ट नहीं"
@@ -462,7 +509,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^No preset playlists matching \"(.*)\"$").matchEntire(text)?.let {
+        cachedRegex("^No preset playlists matching \"(.*)\"$").matchEntire(text)?.let {
             val q = it.groupValues[1]
             return when (lang) {
                 "hi" -> "\"$q\" से मेल खाती कोई प्रीसेट प्लेलिस्ट नहीं"
@@ -475,7 +522,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Are you sure you want to remove profile \"(.*)\"\\??$").matchEntire(text)?.let {
+        cachedRegex("^Are you sure you want to remove profile \"(.*)\"\\??$").matchEntire(text)?.let {
             val name = it.groupValues[1]
             return when (lang) {
                 "hi" -> "क्या आप वाकई प्रोफ़ाइल \"$name\" को हटाना चाहते हैं?"
@@ -490,7 +537,7 @@ object AppUiTranslator {
         }
 
         // Player & Network errors
-        Regex("^Channel server error \\(HTTP (\\d+)\\)(.*)$").matchEntire(text)?.let {
+        cachedRegex("^Channel server error \\(HTTP (\\d+)\\)(.*)$").matchEntire(text)?.let {
             val code = it.groupValues[1]
             val retryHint = when (lang) {
                 "hi" -> "चैनल सर्वर त्रुटि (HTTP $code)। कृपया बाद में पुनः प्रयास करें।"
@@ -504,7 +551,7 @@ object AppUiTranslator {
             }
             return retryHint
         }
-        Regex("^Channel stream offline or not found \\(HTTP (\\d+)\\)(.*)$").matchEntire(text)?.let {
+        cachedRegex("^Channel stream offline or not found \\(HTTP (\\d+)\\)(.*)$").matchEntire(text)?.let {
             val code = it.groupValues[1]
             return when (lang) {
                 "hi" -> "चैनल स्ट्रीम ऑफ़लाइन है या नहीं मिली (HTTP $code)। कोई अन्य सर्वर या चैनल आज़माएं।"
@@ -517,7 +564,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Stream access denied \\(HTTP (\\d+)\\)(.*)$").matchEntire(text)?.let {
+        cachedRegex("^Stream access denied \\(HTTP (\\d+)\\)(.*)$").matchEntire(text)?.let {
             val code = it.groupValues[1]
             return when (lang) {
                 "hi" -> "स्ट्रीम एक्सेस अस्वीकृत (HTTP $code)। कोई अन्य सर्वर या चैनल आज़माएं।"
@@ -693,7 +740,7 @@ object AppUiTranslator {
         }
 
         // EPG & Notification relative times
-        Regex("^in (\\d+)m$").matchEntire(text)?.let {
+        cachedRegex("^in (\\d+)m$").matchEntire(text)?.let {
             val n = it.groupValues[1]
             return when (lang) {
                 "hi" -> "${n} मिनट में"
@@ -706,7 +753,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^in (\\d+)h$").matchEntire(text)?.let {
+        cachedRegex("^in (\\d+)h$").matchEntire(text)?.let {
             val n = it.groupValues[1]
             return when (lang) {
                 "hi" -> "${n} घंटे में"
@@ -719,7 +766,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^in (\\d+)h (\\d+)m$").matchEntire(text)?.let {
+        cachedRegex("^in (\\d+)h (\\d+)m$").matchEntire(text)?.let {
             val h = it.groupValues[1]
             val mins = it.groupValues[2]
             return when (lang) {
@@ -733,7 +780,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^(\\d+)d ago$").matchEntire(text)?.let {
+        cachedRegex("^(\\d+)d ago$").matchEntire(text)?.let {
             val n = it.groupValues[1]
             return when (lang) {
                 "hi" -> "${n} दिन पहले"
@@ -746,7 +793,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^(\\d+)h ago$").matchEntire(text)?.let {
+        cachedRegex("^(\\d+)h ago$").matchEntire(text)?.let {
             val n = it.groupValues[1]
             return when (lang) {
                 "hi" -> "${n} घं पहले"
@@ -759,7 +806,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^(\\d+)m ago$").matchEntire(text)?.let {
+        cachedRegex("^(\\d+)m ago$").matchEntire(text)?.let {
             val n = it.groupValues[1]
             return when (lang) {
                 "hi" -> "${n} मि पहले"
@@ -774,7 +821,7 @@ object AppUiTranslator {
         }
 
         // Cast dynamic templates
-        Regex("^Same Wi-Fi TVs \\(IP: (.+)\\)$").matchEntire(text)?.let {
+        cachedRegex("^Same Wi-Fi TVs \\(IP: (.+)\\)$").matchEntire(text)?.let {
             val ip = it.groupValues[1]
             return when (lang) {
                 "hi" -> "एक ही Wi-Fi पर टीवी (IP: $ip)"
@@ -787,7 +834,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Active • (\\d+) TV browser\\(s\\) connected$").matchEntire(text)?.let {
+        cachedRegex("^Active • (\\d+) TV browser\\(s\\) connected$").matchEntire(text)?.let {
             val n = it.groupValues[1]
             return when (lang) {
                 "hi" -> "सक्रिय • $n टीवी ब्राउज़र जुड़ा"
@@ -800,7 +847,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Found (\\d+) device\\(s\\) on network$").matchEntire(text)?.let {
+        cachedRegex("^Found (\\d+) device\\(s\\) on network$").matchEntire(text)?.let {
             val n = it.groupValues[1]
             return when (lang) {
                 "hi" -> "नेटवर्क पर $n डिवाइस मिले"
@@ -904,7 +951,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Purchase failed \\(code (-?\\d+)\\)\\.$").matchEntire(text)?.let {
+        cachedRegex("^Purchase failed \\(code (-?\\d+)\\)\\.$").matchEntire(text)?.let {
             val c = it.groupValues[1]
             return when (lang) {
                 "hi" -> "खरीदारी विफल (कोड $c)।"
@@ -917,7 +964,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Product \\((.+)\\) not found on Google Play yet\\. Please check Play Console status\\.$").matchEntire(text)?.let {
+        cachedRegex("^Product \\((.+)\\) not found on Google Play yet\\. Please check Play Console status\\.$").matchEntire(text)?.let {
             val id = it.groupValues[1]
             return when (lang) {
                 "hi" -> "उत्पाद ($id) अभी Google Play पर नहीं मिला। कृपया Play Console स्थिति जांचें।"
@@ -930,7 +977,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Subscription offer not available for (.+)\\.$").matchEntire(text)?.let {
+        cachedRegex("^Subscription offer not available for (.+)\\.$").matchEntire(text)?.let {
             val id = it.groupValues[1]
             return when (lang) {
                 "hi" -> "$id के लिए सदस्यता ऑफ़र उपलब्ध नहीं है।"
@@ -943,7 +990,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^No DLNA descriptor on (.+) — use Web TV Cast link on TV browser!$").matchEntire(text)?.let {
+        cachedRegex("^No DLNA descriptor on (.+) — use Web TV Cast link on TV browser!$").matchEntire(text)?.let {
             val ip = it.groupValues[1]
             return when (lang) {
                 "hi" -> "$ip पर कोई DLNA डिस्क्रिप्टर नहीं मिला — टीवी ब्राउज़र में Web TV लिंक खोलें!"
@@ -956,7 +1003,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^DLNA port not open on (.+)\\. Turn on Web TV Server below & open link in TV browser!$").matchEntire(text)?.let {
+        cachedRegex("^DLNA port not open on (.+)\\. Turn on Web TV Server below & open link in TV browser!$").matchEntire(text)?.let {
             val ip = it.groupValues[1]
             return when (lang) {
                 "hi" -> "$ip पर DLNA पोर्ट खुला नहीं है। नीचे Web TV सर्वर चालू करें और टीवी ब्राउज़र में लिंक खोलें!"
@@ -969,7 +1016,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Web TV Ready for (.+): (.+)$").matchEntire(text)?.let {
+        cachedRegex("^Web TV Ready for (.+): (.+)$").matchEntire(text)?.let {
             val dev = it.groupValues[1]
             val u = it.groupValues[2]
             return when (lang) {
@@ -983,7 +1030,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Sending '(.+)' to (.+)\\.\\.\\.$").matchEntire(text)?.let {
+        cachedRegex("^Sending '(.+)' to (.+)\\.\\.\\.$").matchEntire(text)?.let {
             val ch = it.groupValues[1]
             val dev = it.groupValues[2]
             return when (lang) {
@@ -997,7 +1044,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Casting '(.+)' on (.+)$").matchEntire(text)?.let {
+        cachedRegex("^Casting '(.+)' on (.+)$").matchEntire(text)?.let {
             val ch = it.groupValues[1]
             val dev = it.groupValues[2]
             return when (lang) {
@@ -1011,7 +1058,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Casting '(.+)' to (.+)$").matchEntire(text)?.let {
+        cachedRegex("^Casting '(.+)' to (.+)$").matchEntire(text)?.let {
             val ch = it.groupValues[1]
             val dev = it.groupValues[2]
             return when (lang) {
@@ -1025,7 +1072,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^DLNA rejected stream format — Web TV Server enabled \\((.+)\\)$").matchEntire(text)?.let {
+        cachedRegex("^DLNA rejected stream format — Web TV Server enabled \\((.+)\\)$").matchEntire(text)?.let {
             val u = it.groupValues[1]
             return when (lang) {
                 "hi" -> "DLNA ने स्ट्रीम फ़ॉर्मेट अस्वीकार किया — Web TV सर्वर चालू ($u)"
@@ -1038,7 +1085,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^• Type (.+) once in your TV's web browser\\.\\n• Whenever you switch channels in Hypnotix on your phone, the TV automatically switches channels live!$").matchEntire(text)?.let {
+        cachedRegex("^• Type (.+) once in your TV's web browser\\.\\n• Whenever you switch channels in Hypnotix on your phone, the TV automatically switches channels live!$").matchEntire(text)?.let {
             val u = it.groupValues[1]
             return when (lang) {
                 "hi" -> "• अपने टीवी ब्राउज़र में एक बार $u टाइप करें।\n• जब भी आप फ़ोन पर चैनल बदलेंगे, टीवी अपने आप लाइव चैनल बदल लेगा!"
@@ -1051,7 +1098,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Auto-syncing: (.+)$").matchEntire(text)?.let {
+        cachedRegex("^Auto-syncing: (.+)$").matchEntire(text)?.let {
             val ch = it.groupValues[1]
             return when (lang) {
                 "hi" -> "ऑटो-सिंक: $ch"
@@ -1064,7 +1111,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Sent (.+) to Cast receiver$").matchEntire(text)?.let {
+        cachedRegex("^Sent (.+) to Cast receiver$").matchEntire(text)?.let {
             val cmd = it.groupValues[1]
             return when (lang) {
                 "hi" -> "कास्ट रिसीवर को $cmd भेजा गया"
@@ -1077,7 +1124,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^DLNA stopped • Web TV active at (.+)$").matchEntire(text)?.let {
+        cachedRegex("^DLNA stopped • Web TV active at (.+)$").matchEntire(text)?.let {
             val u = it.groupValues[1]
             return when (lang) {
                 "hi" -> "DLNA बंद • Web TV सक्रिय: $u"
@@ -1090,7 +1137,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Web TV \\((\\d+) TV Connected\\)$").matchEntire(text)?.let {
+        cachedRegex("^Web TV \\((\\d+) TV Connected\\)$").matchEntire(text)?.let {
             val n = it.groupValues[1]
             return when (lang) {
                 "hi" -> "Web TV ($n टीवी कनेक्टेड)"
@@ -1103,7 +1150,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^(.+) uses Cast/Web receiver\\. Open (.+) on TV or use System Cast!$").matchEntire(text)?.let {
+        cachedRegex("^(.+) uses Cast/Web receiver\\. Open (.+) on TV or use System Cast!$").matchEntire(text)?.let {
             val dev = it.groupValues[1]
             val u = it.groupValues[2]
             return when (lang) {
@@ -1117,7 +1164,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^TV rejected direct DLNA stream\\. Try toggling 'Proxy Mode' or open (.+) on TV!$").matchEntire(text)?.let {
+        cachedRegex("^TV rejected direct DLNA stream\\. Try toggling 'Proxy Mode' or open (.+) on TV!$").matchEntire(text)?.let {
             val u = it.groupValues[1]
             return when (lang) {
                 "hi" -> "टीवी ने डायरेक्ट DLNA स्ट्रीम अस्वीकार की। 'प्रॉक्सी मोड' चालू करें या टीवी पर $u खोलें!"
@@ -1130,7 +1177,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Cast '(.+)' via App$").matchEntire(text)?.let {
+        cachedRegex("^Cast '(.+)' via App$").matchEntire(text)?.let {
             val ch = it.groupValues[1]
             return when (lang) {
                 "hi" -> "ऐप से '$ch' कास्ट करें"
@@ -1143,7 +1190,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^Skip in (\\d+)s$").matchEntire(text)?.let {
+        cachedRegex("^Skip in (\\d+)s$").matchEntire(text)?.let {
             val s = it.groupValues[1]
             return when (lang) {
                 "hi" -> "${s}s में छोड़ें"
@@ -1161,7 +1208,7 @@ object AppUiTranslator {
             val sp = lookup("Sponsored", lang) ?: "Sponsored"
             return "$sp • $rest"
         }
-        Regex("^(\\d+) hr (\\d+) min$").matchEntire(text)?.let {
+        cachedRegex("^(\\d+) hr (\\d+) min$").matchEntire(text)?.let {
             val h = it.groupValues[1]
             val mins = it.groupValues[2]
             return when (lang) {
@@ -1175,7 +1222,7 @@ object AppUiTranslator {
                 else -> text
             }
         }
-        Regex("^(\\d+) min$").matchEntire(text)?.let {
+        cachedRegex("^(\\d+) min$").matchEntire(text)?.let {
             val mins = it.groupValues[1]
             return when (lang) {
                 "hi" -> "$mins मि"
