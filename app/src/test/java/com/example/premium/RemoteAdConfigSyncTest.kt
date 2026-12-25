@@ -89,4 +89,49 @@ class RemoteAdConfigSyncTest {
         assertFalse(RemoteAdConfigSync.parseShowAdsFlag("0", fallback = true))
         assertFalse(RemoteAdConfigSync.parseShowAdsFlag("off", fallback = true))
     }
+
+    @Test
+    fun canShowNativeAdNow_respectsAdsAllowedShowAdsUnitIdAndDismissal() {
+        val validId = RemoteAdConfigSync.DEFAULT_NATIVE_ID
+        assertTrue(
+            RemoteAdConfigSync.canShowNativeAdNow(
+                adsAllowed = true,
+                showAdsEnabled = true,
+                nativeUnitId = validId,
+                userDismissed = false
+            )
+        )
+        assertFalse(
+            RemoteAdConfigSync.canShowNativeAdNow(
+                adsAllowed = false,
+                showAdsEnabled = true,
+                nativeUnitId = validId,
+                userDismissed = false
+            )
+        )
+        assertFalse(
+            RemoteAdConfigSync.canShowNativeAdNow(
+                adsAllowed = true,
+                showAdsEnabled = false,
+                nativeUnitId = validId,
+                userDismissed = false
+            )
+        )
+        assertFalse(
+            RemoteAdConfigSync.canShowNativeAdNow(
+                adsAllowed = true,
+                showAdsEnabled = true,
+                nativeUnitId = null,
+                userDismissed = false
+            )
+        )
+        assertFalse(
+            RemoteAdConfigSync.canShowNativeAdNow(
+                adsAllowed = true,
+                showAdsEnabled = true,
+                nativeUnitId = validId,
+                userDismissed = true
+            )
+        )
+    }
 }

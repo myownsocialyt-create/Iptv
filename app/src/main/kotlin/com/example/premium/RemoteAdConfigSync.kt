@@ -15,7 +15,9 @@ import com.google.android.gms.ads.MobileAds
 import com.google.android.gms.ads.nativead.NativeAdView
 import com.google.firebase.remoteconfig.FirebaseRemoteConfig
 import java.util.Locale
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal object RemoteAdConfigSync {
@@ -342,23 +344,29 @@ internal object RemoteAdConfigSync {
         }
     }
 
-    fun isUserDismissedOrSuppressed(): Boolean {
+    fun isUserDismissedByCloseButton(): Boolean {
         val now = System.currentTimeMillis()
-        try {
+        return try {
             val posterCls = Class.forName("com.example.ad.PosterNativeAdViewKt")
             val hiddenField = posterCls.getDeclaredField("hiddenUntilTimeMs").apply { isAccessible = true }
             val hiddenUntil = hiddenField.getLong(null)
-            if (hiddenUntil > now) return true
+            hiddenUntil > now
         } catch (_: Throwable) {
+            false
         }
-        try {
-            val inStreamCls = Class.forName("com.example.ad.InStreamAdManager")
-            val suppressedField = inStreamCls.getDeclaredField("suppressedUntilTime").apply { isAccessible = true }
-            val suppressedUntil = suppressedField.getLong(null)
-            if (suppressedUntil > now) return true
-        } catch (_: Throwable) {
-        }
-        return false
+    }
+
+    fun isUserDismissedOrSuppressed(): Boolean {
+        return isUserDismissedByCloseButton()
+    }
+
+    internal fun canShowNativeAdNow(
+        adsAllowed: Boolean = PremiumManager.isAdsAllowed(),
+        showAdsEnabled: Boolean = lastAppliedShowAds,
+        nativeUnitId: String? = readCurrentInStreamNativeId(),
+        userDismissed: Boolean = isUserDismissedByCloseButton()
+    ): Boolean {
+        return adsAllowed && showAdsEnabled && !nativeUnitId.isNullOrBlank() && !userDismissed
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -397,19 +405,23 @@ internal object RemoteAdConfigSync {
     }
 
     suspend fun pulseNativeAdReloadIfAllowed(context: Context) {
-        if (!PremiumManager.isAdsAllowed()) return
-        if (!lastAppliedShowAds) return
-        if (readCurrentInStreamNativeId().isNullOrBlank()) return
-        if (isUserDismissedOrSuppressed()) return
+        if (!canShowNativeAdNow()) return
 
         val state = getPosterAdVisibleState() ?: return
         triggerInStreamPreload(context)
-        if (state.value) {
+        if (!state.value) {
+            state.value = true
+            return
+        }
+        try {
             state.value = false
             delay(90L)
-        }
-        if (!isUserDismissedOrSuppressed() && lastAppliedShowAds && !readCurrentInStreamNativeId().isNullOrBlank()) {
-            state.value = true
+        } finally {
+            withContext(NonCancellable) {
+                if (canShowNativeAdNow()) {
+                    state.value = true
+                }
+            }
         }
     }
 
@@ -425,19 +437,28 @@ internal object RemoteAdConfigSync {
             PremiumUiHooks.checkRemoteMinimumVersion(context)
         }
 
+        // Immediately restore if globalAdVisibleState was stranded at false without a user X-dismissal.
+        if (canShowNativeAdNow()) {
+            val state = getPosterAdVisibleState()
+            if (state != null && !state.value) {
+                triggerInStreamPreload(context)
+                state.value = true
+            }
+        }
+
         if (forceReloadForRevisionChange) {
             delay(120L)
-            if (lastAppliedShowAds && !readCurrentInStreamNativeId().isNullOrBlank()) {
+            if (canShowNativeAdNow()) {
                 pulseNativeAdReloadIfAllowed(context)
             }
         }
 
-        val retryDelaysMs = longArrayOf(3500L, 6500L, 10000L)
+        val retryDelaysMs = longArrayOf(4500L, 9000L, 16000L, 28000L)
         for (waitMs in retryDelaysMs) {
             delay(waitMs)
             if (!PremiumManager.isAdsAllowed() || !lastAppliedShowAds) return
             if (hasVisibleNativeAdView(rootView)) return
-            if (isUserDismissedOrSuppressed()) continue
+            if (isUserDismissedByCloseButton()) continue
             if (readCurrentInStreamNativeId().isNullOrBlank()) {
                 PremiumUiHooks.checkRemoteMinimumVersion(context)
                 continue
