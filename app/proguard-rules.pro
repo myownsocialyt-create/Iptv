@@ -131,6 +131,10 @@
 -keep class com.example.premium.AppUiTranslator { *; }
 -keep class com.example.premium.FiamImageLoaderHelper { *; }
 -keep class com.example.premium.AdBiddingManager { *; }
+-keep class com.example.premium.RemoteAdConfigSync { *; }
+-keep class com.example.premium.RemoteAdConfigSync$* { *; }
+-keep class com.example.premium.SplitNativeAdFallbackKt { *; }
+-keep class com.example.premium.SplitNativeAdFallbackKt$* { *; }
 -keep class com.example.player.StreamOfflineOverlayHook { *; }
 -keep class androidx.compose.foundation.lazy.LazyDslKx { *; }
 -keep class androidx.compose.foundation.lazy.grid.LazyGridDslKx { *; }

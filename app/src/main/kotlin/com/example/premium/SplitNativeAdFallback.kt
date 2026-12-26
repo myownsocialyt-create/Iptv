@@ -3,6 +3,7 @@ package com.example.premium
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
+import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -81,6 +82,7 @@ internal fun SplitNativeAdFallbackSlot(
     var requestGen by remember { mutableIntStateOf(0) }
     var activeRequestGen by remember { mutableIntStateOf(0) }
     var lastRequestStartedAtMs by remember { mutableStateOf(0L) }
+    var awaitingSdkInit by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -156,8 +158,13 @@ internal fun SplitNativeAdFallbackSlot(
             return@LaunchedEffect
         }
 
-        // 3. Ensure MobileAds (+ mediation adapters) has completed initialization before requesting.
-        val sdkReady = RemoteAdConfigSync.awaitMobileAdsInitialized(context, timeoutMs = 4000L)
+        // 3. Ensure MobileAds has completed core initialization before requesting.
+        awaitingSdkInit = true
+        val sdkReady = try {
+            RemoteAdConfigSync.awaitMobileAdsInitialized(context, timeoutMs = 2500L)
+        } finally {
+            awaitingSdkInit = false
+        }
         if (!sdkReady) {
             Log.w("SplitNativeAdFallback", "MobileAds init timed out; attempting native load anyway")
         }
@@ -223,6 +230,7 @@ internal fun SplitNativeAdFallbackSlot(
                     fallbackAd?.destroy()
                     fallbackAd = loadedAd
                     isVisible = true
+                    AdBiddingManager.recordWinningAdapter(loadedAd.responseInfo)
                     Log.d(
                         "SplitNativeAdFallback",
                         "Native ad loaded (gen=$myGen, adapter=${loadedAd.responseInfo?.mediationAdapterClassName}): ${loadedAd.headline}"
@@ -251,9 +259,9 @@ internal fun SplitNativeAdFallbackSlot(
         }
     }
 
-    // Retry cleanly with sensible backoff while no ad is visible.
+    // Retry cleanly with sensible backoff while no ad is visible, without cancelling active init/requests.
     LaunchedEffect(channelKey, adConfigRevision, adsAllowed, effectiveShowAds) {
-        val backoffMs = longArrayOf(4000L, 9000L, 18000L, 35000L)
+        val backoffMs = longArrayOf(6000L, 14000L, 28000L, 45000L)
         for (waitMs in backoffMs) {
             delay(waitMs)
             if (!adsAllowed || !RemoteAdConfigSync.lastAppliedShowAds) return@LaunchedEffect
@@ -266,6 +274,10 @@ internal fun SplitNativeAdFallbackSlot(
             }
             if (fallbackAd != null && isVisible) return@LaunchedEffect
             if (RemoteAdConfigSync.isUserDismissedByCloseButton()) continue
+            if (awaitingSdkInit) continue
+            if (activeRequestGen != 0 && (System.currentTimeMillis() - lastRequestStartedAtMs) < 15_000L) {
+                continue
+            }
             retryKey += 1
         }
     }
@@ -285,7 +297,7 @@ internal fun SplitNativeAdFallbackSlot(
     }
 
     val hasRenderableContent = fallbackAd?.let { ad ->
-        !ad.headline.isNullOrBlank() || ad.mediaContent != null || ad.icon != null
+        hasRealNativeMedia(ad) || !ad.headline.isNullOrBlank() || ad.icon?.drawable != null
     } == true
 
     AnimatedVisibility(
@@ -442,6 +454,7 @@ private fun createMatchingNativeAdView(context: Context): NativeAdView {
         typeface = Typeface.DEFAULT_BOLD
         setTextColor(AndroidColor.parseColor("#0F172A"))
         maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
     }
     adView.headlineView = headlineView
     headlineRow.addView(headlineView)
@@ -452,6 +465,7 @@ private fun createMatchingNativeAdView(context: Context): NativeAdView {
         textSize = 11.5f
         setTextColor(AndroidColor.parseColor("#64748B"))
         maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
         setPadding(0, dpToPx(context, 2), 0, 0)
     }
     adView.bodyView = bodyView
@@ -465,6 +479,9 @@ private fun createMatchingNativeAdView(context: Context): NativeAdView {
         setTextColor(AndroidColor.WHITE)
         setBackgroundColor(AndroidColor.parseColor("#E50914"))
         isAllCaps = false
+        minWidth = 0
+        minimumWidth = 0
+        setPadding(dpToPx(context, 10), 0, dpToPx(context, 10), 0)
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             dpToPx(context, 34)
@@ -523,7 +540,7 @@ private fun populateMatchingNativeAdView(nativeAd: NativeAd, adView: NativeAdVie
 
     val mediaView = adView.mediaView
     val mediaContent = nativeAd.mediaContent
-    if (mediaContent != null) {
+    if (mediaContent != null && hasRealNativeMedia(nativeAd)) {
         mediaView?.setMediaContent(mediaContent)
         mediaView?.visibility = View.VISIBLE
     } else {
@@ -531,4 +548,9 @@ private fun populateMatchingNativeAdView(nativeAd: NativeAd, adView: NativeAdVie
     }
 
     adView.setNativeAd(nativeAd)
+}
+
+private fun hasRealNativeMedia(ad: NativeAd): Boolean {
+    val mc = ad.mediaContent ?: return false
+    return mc.hasVideoContent() || mc.mainImage != null || mc.aspectRatio > 0f
 }

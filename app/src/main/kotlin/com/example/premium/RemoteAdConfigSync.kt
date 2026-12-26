@@ -278,7 +278,7 @@ internal object RemoteAdConfigSync {
             showAdsEnabledState.value = config.showAds
         }
 
-        val shouldNotifyManagers = prevSig != sig || prevNativeFieldId != expectedNativeFieldId
+        val shouldNotifyManagers = (prevSig != null && prevSig != sig) || prevNativeFieldId != expectedNativeFieldId
         if (shouldNotifyManagers) {
             try {
                 val rcClass = Class.forName("com.example.fcm.HypnotixRemoteAdConfig")
@@ -378,7 +378,7 @@ internal object RemoteAdConfigSync {
         }
     }
 
-    suspend fun awaitMobileAdsInitialized(context: Context, timeoutMs: Long = 4000L): Boolean {
+    suspend fun awaitMobileAdsInitialized(context: Context, timeoutMs: Long = 2500L): Boolean {
         if (mobileAdsInitialized) return true
         val existingStatus = try {
             MobileAds.getInitializationStatus()
@@ -386,10 +386,12 @@ internal object RemoteAdConfigSync {
             null
         }
         if (existingStatus != null && existingStatus.adapterStatusMap.isNotEmpty()) {
+            val coreStatus = existingStatus.adapterStatusMap["com.google.android.gms.ads.MobileAds"]
+            val coreReady = coreStatus?.initializationState?.name == "READY"
             val anyReady = existingStatus.adapterStatusMap.values.any {
                 it.initializationState.name == "READY"
             }
-            if (anyReady) {
+            if (coreReady || anyReady) {
                 markMobileAdsInitialized(true)
                 return true
             }
