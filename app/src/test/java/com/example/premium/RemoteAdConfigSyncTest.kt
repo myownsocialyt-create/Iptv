@@ -134,4 +134,39 @@ class RemoteAdConfigSyncTest {
             )
         )
     }
+
+    @Test
+    fun isNativeConfigChanged_avoidsSpuriousFirstFetchPulse() {
+        val id = RemoteAdConfigSync.DEFAULT_NATIVE_ID
+        assertFalse(
+            RemoteAdConfigSync.isNativeConfigChanged(
+                prevShowAds = true,
+                newShowAds = true,
+                prevNativeId = id,
+                newNativeId = id,
+                prevNativeFieldId = id,
+                expectedNativeFieldId = id
+            )
+        )
+        assertTrue(
+            RemoteAdConfigSync.isNativeConfigChanged(
+                prevShowAds = true,
+                newShowAds = false,
+                prevNativeId = id,
+                newNativeId = id,
+                prevNativeFieldId = id,
+                expectedNativeFieldId = null
+            )
+        )
+        assertTrue(
+            RemoteAdConfigSync.isNativeConfigChanged(
+                prevShowAds = true,
+                newShowAds = true,
+                prevNativeId = id,
+                newNativeId = id,
+                prevNativeFieldId = null,
+                expectedNativeFieldId = id
+            )
+        )
+    }
 }

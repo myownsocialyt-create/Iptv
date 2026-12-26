@@ -718,11 +718,12 @@ object SplitPortraitHooks {
         val currentPlaylistTitleRaw = (invokeNoArg(currentPlaylist, "getTitle") as? String) ?: ""
         val activeChannelId = (invokeNoArg(activeChannel, "getId") as? String)?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
 
-        if (PremiumManager.isAdsAllowed()) {
-            val adConfigRevision by RemoteAdConfigSync.nativeAdConfigRevision
-            val rootView = LocalView.current
+        val adsAllowed = PremiumManager.isAdsAllowed()
+        val adConfigRevision by RemoteAdConfigSync.nativeAdConfigRevision
+        val rootView = LocalView.current
+        val channelKey = activeChannelId.ifEmpty { "split_default" }
+        if (adsAllowed) {
             var lastHandledRevision by remember { mutableIntStateOf(adConfigRevision) }
-            val channelKey = activeChannelId.ifEmpty { "split_default" }
             LaunchedEffect(channelKey, adConfigRevision) {
                 val revChanged = adConfigRevision != lastHandledRevision
                 lastHandledRevision = adConfigRevision
@@ -799,11 +800,21 @@ object SplitPortraitHooks {
             }
         }
 
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (adsAllowed) {
+                SplitNativeAdFallbackSlot(
+                    context = context,
+                    rootView = rootView,
+                    channelKey = channelKey,
+                    adConfigRevision = adConfigRevision,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
             val isVeryNarrow = maxWidth < 310.dp
             val switchMaxWidth = when {
                 isAddPlaylistState -> if (isVeryNarrow) 108.dp else 124.dp
@@ -1110,6 +1121,7 @@ object SplitPortraitHooks {
                     }
                 }
             }
+        }
         }
     }
 

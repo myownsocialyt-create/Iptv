@@ -1,6 +1,8 @@
 package com.example.premium
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -11,13 +13,19 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.nativead.NativeAd
 import com.google.android.gms.ads.nativead.NativeAdView
 import com.google.firebase.remoteconfig.FirebaseRemoteConfig
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 internal object RemoteAdConfigSync {
@@ -67,6 +75,7 @@ internal object RemoteAdConfigSync {
     }
 
     val nativeAdConfigRevision = mutableIntStateOf(0)
+    val showAdsEnabledState = mutableStateOf(true)
 
     @Volatile
     var lastAppliedConfigSignature: String? = null
@@ -84,7 +93,14 @@ internal object RemoteAdConfigSync {
     var lastAppliedShowAds: Boolean = true
         private set
 
+    const val FALLBACK_NATIVE_AD_TAG = "fallback_split_native_ad"
+    private const val AD_REAPPEAR_DELAY_MS = 240_000L
+
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+    private val mobileAdsInitRequested = AtomicBoolean(false)
+    private val mobileAdsInitWaiters = CopyOnWriteArrayList<CompletableDeferred<Boolean>>()
+    @Volatile
+    private var mobileAdsInitialized = false
 
     private fun stripSurroundingQuotes(input: String): String {
         var out = input.trim()
@@ -240,6 +256,9 @@ internal object RemoteAdConfigSync {
         val prevNativeId = lastAppliedNativeId
         val prevShowAds = lastAppliedShowAds
 
+        val prevNativeFieldId = readCurrentInStreamNativeId()
+        val expectedNativeFieldId = if (config.showAds) config.nativeId else null
+
         prefs.edit()
             .putBoolean(KEY_SHOW_ADS, config.showAds)
             .putString(KEY_PUB_ID, config.pubId)
@@ -255,8 +274,11 @@ internal object RemoteAdConfigSync {
         lastAppliedPubId = config.pubId
         lastAppliedNativeId = config.nativeId
         lastAppliedShowAds = config.showAds
+        mainHandler.post {
+            showAdsEnabledState.value = config.showAds
+        }
 
-        val shouldNotifyManagers = prevSig != sig || readCurrentInStreamNativeId() != (if (config.showAds) config.nativeId else null)
+        val shouldNotifyManagers = prevSig != sig || prevNativeFieldId != expectedNativeFieldId
         if (shouldNotifyManagers) {
             try {
                 val rcClass = Class.forName("com.example.fcm.HypnotixRemoteAdConfig")
@@ -286,18 +308,127 @@ internal object RemoteAdConfigSync {
         if (config.showAds && prevPubId != config.pubId) {
             mainHandler.post {
                 try {
-                    MobileAds.initialize(appCtx) {}
+                    MobileAds.initialize(appCtx) {
+                        mobileAdsInitialized = true
+                    }
                 } catch (t: Throwable) {
                     Log.w(TAG, "MobileAds re-init after Pub_id change failed", t)
                 }
             }
         }
 
-        val nativeChanged = prevSig == null || prevShowAds != config.showAds || prevNativeId != config.nativeId
+        val nativeChanged = isNativeConfigChanged(
+            prevShowAds = prevShowAds,
+            newShowAds = config.showAds,
+            prevNativeId = prevNativeId,
+            newNativeId = config.nativeId,
+            prevNativeFieldId = prevNativeFieldId,
+            expectedNativeFieldId = expectedNativeFieldId
+        )
         if (nativeChanged) {
             mainHandler.post {
                 nativeAdConfigRevision.intValue = nativeAdConfigRevision.intValue + 1
             }
+        }
+    }
+
+    internal fun isNativeConfigChanged(
+        prevShowAds: Boolean,
+        newShowAds: Boolean,
+        prevNativeId: String,
+        newNativeId: String,
+        prevNativeFieldId: String?,
+        expectedNativeFieldId: String?
+    ): Boolean {
+        return prevShowAds != newShowAds ||
+            prevNativeId != newNativeId ||
+            prevNativeFieldId != expectedNativeFieldId
+    }
+
+    private fun markMobileAdsInitialized(success: Boolean) {
+        if (success) {
+            mobileAdsInitialized = true
+        }
+        val waiters = ArrayList(mobileAdsInitWaiters)
+        mobileAdsInitWaiters.clear()
+        for (waiter in waiters) {
+            waiter.complete(success)
+        }
+    }
+
+    fun ensureMobileAdsInitialized(context: Context) {
+        if (mobileAdsInitialized) return
+        val appCtx = context.applicationContext ?: context
+        if (mobileAdsInitRequested.compareAndSet(false, true)) {
+            mainHandler.post {
+                try {
+                    MobileAds.initialize(appCtx) { initStatus ->
+                        Log.d(
+                            TAG,
+                            "MobileAds initialized with ${initStatus.adapterStatusMap.size} adapters"
+                        )
+                        markMobileAdsInitialized(true)
+                    }
+                } catch (t: Throwable) {
+                    mobileAdsInitRequested.set(false)
+                    Log.w(TAG, "MobileAds.initialize failed", t)
+                    markMobileAdsInitialized(false)
+                }
+            }
+        }
+    }
+
+    suspend fun awaitMobileAdsInitialized(context: Context, timeoutMs: Long = 4000L): Boolean {
+        if (mobileAdsInitialized) return true
+        val existingStatus = try {
+            MobileAds.getInitializationStatus()
+        } catch (_: Throwable) {
+            null
+        }
+        if (existingStatus != null && existingStatus.adapterStatusMap.isNotEmpty()) {
+            val anyReady = existingStatus.adapterStatusMap.values.any {
+                it.initializationState.name == "READY"
+            }
+            if (anyReady) {
+                markMobileAdsInitialized(true)
+                return true
+            }
+        }
+        val waiter = CompletableDeferred<Boolean>()
+        mobileAdsInitWaiters.add(waiter)
+        ensureMobileAdsInitialized(context)
+        if (mobileAdsInitialized) {
+            mobileAdsInitWaiters.remove(waiter)
+            return true
+        }
+        val result = withTimeoutOrNull(timeoutMs) { waiter.await() } ?: false
+        mobileAdsInitWaiters.remove(waiter)
+        return result || mobileAdsInitialized
+    }
+
+    fun findFallbackActivity(context: Context): Activity? {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is Activity && !current.isFinishing && !current.isDestroyed) {
+                return current
+            }
+            current = current.baseContext
+        }
+        try {
+            val adMgrCls = Class.forName("com.example.ad.AdManager")
+            val act = adMgrCls.getField("currentActivity").get(null) as? Activity
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                return act
+            }
+        } catch (_: Throwable) {
+        }
+        return try {
+            val hooksCls = Class.forName("com.example.premium.PremiumUiHooks")
+            val method = hooksCls.getDeclaredMethod("findActiveActivity").apply { isAccessible = true }
+            val act = method.invoke(null) as? Activity
+            if (act != null && !act.isFinishing && !act.isDestroyed) act else null
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -379,7 +510,34 @@ internal object RemoteAdConfigSync {
         }
     }
 
+    fun dismissNativeAdForCooldown() {
+        val until = System.currentTimeMillis() + AD_REAPPEAR_DELAY_MS
+        try {
+            val posterCls = Class.forName("com.example.ad.PosterNativeAdViewKt")
+            val hiddenField = posterCls.getDeclaredField("hiddenUntilTimeMs").apply { isAccessible = true }
+            hiddenField.setLong(null, until)
+        } catch (_: Throwable) {
+        }
+        try {
+            getPosterAdVisibleState()?.value = false
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun consumePreloadedNativeAd(): NativeAd? {
+        return try {
+            val inStreamCls = Class.forName("com.example.ad.InStreamAdManager")
+            val field = inStreamCls.getDeclaredField("preloadedNativeAd").apply { isAccessible = true }
+            val ad = field.get(null) as? NativeAd ?: return null
+            field.set(null, null)
+            ad
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun triggerInStreamPreload(context: Context) {
+        ensureMobileAdsInitialized(context)
         try {
             val inStreamCls = Class.forName("com.example.ad.InStreamAdManager")
             val instance = inStreamCls.getField("INSTANCE").get(null)
@@ -389,19 +547,26 @@ internal object RemoteAdConfigSync {
         }
     }
 
-    fun hasVisibleNativeAdView(root: View?): Boolean {
+    fun hasVisibleNativeAdView(root: View?, ignoreTag: String? = null): Boolean {
         if (root == null) return false
         if (root is NativeAdView) {
+            if (ignoreTag != null && root.tag == ignoreTag) {
+                return false
+            }
             return root.isShown && root.height > 0 && root.width > 0
         }
         if (root is ViewGroup) {
             for (i in 0 until root.childCount) {
-                if (hasVisibleNativeAdView(root.getChildAt(i))) {
+                if (hasVisibleNativeAdView(root.getChildAt(i), ignoreTag)) {
                     return true
                 }
             }
         }
         return false
+    }
+
+    fun hasVisiblePrimaryNativeAdView(root: View?): Boolean {
+        return hasVisibleNativeAdView(root, ignoreTag = FALLBACK_NATIVE_AD_TAG)
     }
 
     suspend fun pulseNativeAdReloadIfAllowed(context: Context) {
@@ -432,6 +597,8 @@ internal object RemoteAdConfigSync {
     ) {
         if (!PremiumManager.isAdsAllowed()) return
 
+        ensureMobileAdsInitialized(context)
+
         val currentUnitId = readCurrentInStreamNativeId()
         if (currentUnitId.isNullOrBlank() || currentUnitId.startsWith("ca-app-pub-3940256099942544")) {
             PremiumUiHooks.checkRemoteMinimumVersion(context)
@@ -447,13 +614,14 @@ internal object RemoteAdConfigSync {
         }
 
         if (forceReloadForRevisionChange) {
-            delay(120L)
-            if (canShowNativeAdNow()) {
+            delay(150L)
+            if (canShowNativeAdNow() && !hasVisibleNativeAdView(rootView)) {
                 pulseNativeAdReloadIfAllowed(context)
             }
         }
 
-        val retryDelaysMs = longArrayOf(4500L, 9000L, 16000L, 28000L)
+        // Give the initial request and mediation waterfall enough time before retrying.
+        val retryDelaysMs = longArrayOf(12000L, 26000L, 45000L)
         for (waitMs in retryDelaysMs) {
             delay(waitMs)
             if (!PremiumManager.isAdsAllowed() || !lastAppliedShowAds) return
@@ -463,7 +631,11 @@ internal object RemoteAdConfigSync {
                 PremiumUiHooks.checkRemoteMinimumVersion(context)
                 continue
             }
-            pulseNativeAdReloadIfAllowed(context)
+            triggerInStreamPreload(context)
+            val state = getPosterAdVisibleState()
+            if (state != null && !state.value) {
+                state.value = true
+            }
         }
     }
 }
