@@ -131,6 +131,7 @@
 -keep class com.example.premium.AppUiTranslator { *; }
 -keep class com.example.premium.FiamImageLoaderHelper { *; }
 -keep class com.example.premium.AdBiddingManager { *; }
+-keep class com.example.premium.AdBiddingManager$* { *; }
 -keep class com.example.premium.RemoteAdConfigSync { *; }
 -keep class com.example.premium.RemoteAdConfigSync$* { *; }
 -keep class com.example.premium.SplitNativeAdFallbackKt { *; }

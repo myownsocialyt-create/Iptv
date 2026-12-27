@@ -356,6 +356,9 @@ object PremiumUiHooks {
                     if (act !is SubscriptionActivity) {
                         currentActivityRef = WeakReference(act)
                         NotificationSyncBridge.onActivityCreatedOrStarted(act)
+                        if (isMainActivity(act)) {
+                            AdBiddingManager.onActivityCreated(act)
+                        }
                     }
                 }
 
@@ -375,6 +378,7 @@ object PremiumUiHooks {
                         NotificationSyncBridge.onActivityResumed(act)
                         if (isMainActivity(act) && !act.isInPictureInPictureMode) {
                             resetStuckPipState(act)
+                            AdBiddingManager.onActivityResumed(act)
                         }
                         checkRemoteMinimumVersion(act)
                         PlayStoreUpdatePrompt.onActivityResumed(act)
@@ -431,6 +435,7 @@ object PremiumUiHooks {
             com.example.data.repository.ChannelDiskCache.initAndPrewarm(activity.applicationContext)
             currentActivityRef = WeakReference(activity)
             ensureLifecycleCallbacks(activity)
+            AdBiddingManager.onActivityCreated(activity)
             PlayStoreUpdatePrompt.onMainActivityCreated(activity)
             NotificationSyncBridge.onActivityCreatedOrStarted(activity)
             NotificationSyncBridge.syncRemoteSourcesNow(activity)
@@ -4552,7 +4557,12 @@ object PremiumUiHooks {
             PremiumManager.init(context)
             syncCachedAppColors(isAppInDarkMode(context, discoverViewModelIfNeeded()))
             checkRemoteMinimumVersion(context)
-            unwrapActivity(context)?.let { PlayStoreUpdatePrompt.ensureCheckScheduled(it) }
+            unwrapActivity(context)?.let {
+                PlayStoreUpdatePrompt.ensureCheckScheduled(it)
+                if (isMainActivity(it)) {
+                    AdBiddingManager.onActivityResumed(it)
+                }
+            }
             while (true) {
                 delay(2000L)
                 NotificationSyncBridge.pollLocalTrayAndPrefs(context)

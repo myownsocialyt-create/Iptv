@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +78,8 @@ internal fun SplitNativeAdFallbackSlot(
     val adsAllowed = PremiumManager.isAdsAllowed()
     val showAdsEnabled by RemoteAdConfigSync.showAdsEnabledState
     val effectiveShowAds = showAdsEnabled && RemoteAdConfigSync.lastAppliedShowAds
+    val biddingStatus by AdBiddingManager.status.collectAsState()
+    val canRequestAdsByConsent = biddingStatus.canRequestAds
     // TEMP DEBUG: start
     val isDebuggable = remember(context) {
         (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -111,7 +114,14 @@ internal fun SplitNativeAdFallbackSlot(
     }
 
     // Load immediately if no primary PosterNativeAdView is visible, reusing preloaded inventory first.
-    LaunchedEffect(channelKey, adConfigRevision, retryKey, adsAllowed, effectiveShowAds) {
+    LaunchedEffect(channelKey, adConfigRevision, retryKey, adsAllowed, effectiveShowAds, canRequestAdsByConsent) {
+        if (!canRequestAdsByConsent) {
+            fallbackAd?.destroy()
+            fallbackAd = null
+            isVisible = false
+            activeRequestGen = 0
+            return@LaunchedEffect
+        }
         if (!adsAllowed || !effectiveShowAds || RemoteAdConfigSync.isUserDismissedByCloseButton()) {
             // TEMP DEBUG: start
             adStatus = when {

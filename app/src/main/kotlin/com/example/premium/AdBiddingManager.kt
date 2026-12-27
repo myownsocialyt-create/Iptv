@@ -56,12 +56,14 @@ internal object AdBiddingManager {
     @JvmStatic
     fun onActivityCreated(activity: Activity) {
         val appCtx = activity.applicationContext ?: return
+        refreshCachedConsentSnapshot(appCtx)
         ensureBiddingInitialized(appCtx)
     }
 
     @JvmStatic
     fun onActivityResumed(activity: Activity) {
         val appCtx = activity.applicationContext ?: return
+        refreshCachedConsentSnapshot(appCtx)
         ensureBiddingInitialized(appCtx)
         requestConsentIfEligible(activity)
     }
@@ -157,24 +159,25 @@ internal object AdBiddingManager {
                 activity,
                 params,
                 {
+                    updateConsentSnapshot(consentInfo, blockOnlyWhenRequired = true)
                     if (activity.isFinishing || activity.isDestroyed) {
-                        updateConsentSnapshot(consentInfo)
                         return@requestConsentInfoUpdate
                     }
                     UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { formError ->
                         if (formError != null) {
                             Log.d(TAG, "UMP consent form skipped/info: ${formError.message}")
                         }
-                        updateConsentSnapshot(consentInfo)
+                        updateConsentSnapshot(consentInfo, blockOnlyWhenRequired = true)
                         propagatePartnerConsentFlags(appCtx, consentInfo.canRequestAds())
                         if (consentInfo.canRequestAds()) {
                             ensureBiddingInitialized(appCtx)
+                            triggerNativePreloadAfterConsent(appCtx)
                         }
                     }
                 },
                 { requestError ->
                     Log.d(TAG, "UMP consent info update skipped: ${requestError.message}")
-                    updateConsentSnapshot(consentInfo)
+                    updateConsentSnapshot(consentInfo, blockOnlyWhenRequired = true)
                 }
             )
         } catch (t: Throwable) {
@@ -182,14 +185,42 @@ internal object AdBiddingManager {
         }
     }
 
-    private fun updateConsentSnapshot(consentInfo: ConsentInformation) {
+    private fun refreshCachedConsentSnapshot(appCtx: Context) {
+        try {
+            val consentInfo = UserMessagingPlatform.getConsentInformation(appCtx)
+            updateConsentSnapshot(consentInfo, blockOnlyWhenRequired = true)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun updateConsentSnapshot(
+        consentInfo: ConsentInformation,
+        blockOnlyWhenRequired: Boolean = false
+    ) {
         val privacyRequired =
             consentInfo.privacyOptionsRequirementStatus ==
                 ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
+        val effectiveCanRequestAds = if (blockOnlyWhenRequired &&
+            consentInfo.consentStatus == ConsentInformation.ConsentStatus.UNKNOWN
+        ) {
+            _status.value.canRequestAds
+        } else {
+            consentInfo.canRequestAds()
+        }
         _status.value = _status.value.copy(
-            canRequestAds = consentInfo.canRequestAds(),
+            canRequestAds = effectiveCanRequestAds,
             privacyOptionsRequired = privacyRequired
         )
+    }
+
+    private fun triggerNativePreloadAfterConsent(appCtx: Context) {
+        try {
+            val inStreamCls = Class.forName("com.example.ad.InStreamAdManager")
+            val instance = inStreamCls.getField("INSTANCE").get(null)
+            inStreamCls.getMethod("preloadAdMobNativeAd", Context::class.java)
+                .invoke(instance, appCtx)
+        } catch (_: Throwable) {
+        }
     }
 
     /**
