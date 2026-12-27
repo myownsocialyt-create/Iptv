@@ -41,7 +41,7 @@ internal object RemoteAdConfigSync {
     const val DEFAULT_PUB_ID = "ca-app-pub-8212461864193378~6420431439"
     const val DEFAULT_APP_OPEN_ID = "ca-app-pub-8212461864193378/3046795651"
     const val DEFAULT_INTERSTITIAL_ID = "ca-app-pub-8212461864193378/2610209201"
-    const val DEFAULT_NATIVE_ID = "ca-app-pub-8212461864193378/5577004466"
+    const val DEFAULT_NATIVE_ID = "ca-app-pub-8212461864193378/8537969448"
 
     private val SHOW_ADS_KEYS = listOf(
         "Show_ads", "show_ads", "Show_Ads", "SHOW_ADS",
