@@ -253,11 +253,11 @@ class PlayStoreUpdatePromptTest {
 
     @Test
     fun translatorNormalizesSettingsAndDrawerVersionToCurrentVersion() {
-        assertEquals("1.4.0", AppUiTranslator.resolveRuntimeVersionName(null))
-        assertEquals("Version 1.4.0 • Hypnotix IPTV", AppUiTranslator.normalizeAppVersionText("Version 1.1.0 • Hypnotix IPTV", "1.4.0"))
-        assertEquals("वर्ज़न 1.4.0 • Hypnotix IPTV", AppUiTranslator.normalizeAppVersionText("वर्ज़न 1.1.0 • Hypnotix IPTV", "1.4.0"))
-        assertEquals("v1.4.0", AppUiTranslator.normalizeAppVersionText("v1.1.0", "1.4.0"))
-        assertEquals("v1.4.0 • Hypnotix by DataShield", AppUiTranslator.normalizeAppVersionText("v1.1.0 • Hypnotix by DataShield", "1.4.0"))
-        assertEquals("Version 1.4.0 • Hypnotix IPTV", AppUiTranslator.translateDexText("Version 1.1.0 • Hypnotix IPTV"))
+        assertEquals("1.5.0", AppUiTranslator.resolveRuntimeVersionName(null))
+        assertEquals("Version 1.5.0 • Hypnotix IPTV", AppUiTranslator.normalizeAppVersionText("Version 1.1.0 • Hypnotix IPTV", "1.5.0"))
+        assertEquals("वर्ज़न 1.5.0 • Hypnotix IPTV", AppUiTranslator.normalizeAppVersionText("वर्ज़न 1.1.0 • Hypnotix IPTV", "1.5.0"))
+        assertEquals("v1.5.0", AppUiTranslator.normalizeAppVersionText("v1.1.0", "1.5.0"))
+        assertEquals("v1.5.0 • Hypnotix by DataShield", AppUiTranslator.normalizeAppVersionText("v1.1.0 • Hypnotix by DataShield", "1.5.0"))
+        assertEquals("Version 1.5.0 • Hypnotix IPTV", AppUiTranslator.translateDexText("Version 1.1.0 • Hypnotix IPTV"))
     }
 }

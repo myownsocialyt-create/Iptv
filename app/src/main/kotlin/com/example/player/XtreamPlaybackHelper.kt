@@ -29,8 +29,8 @@ object XtreamPlaybackHelper {
 
     const val XTREAM_CONNECT_TIMEOUT_MS = 10_000
     const val XTREAM_READ_TIMEOUT_MS = 15_000
-    const val DEFAULT_CONNECT_TIMEOUT_MS = 7_000
-    const val DEFAULT_READ_TIMEOUT_MS = 9_000
+    const val DEFAULT_CONNECT_TIMEOUT_MS = 6_000
+    const val DEFAULT_READ_TIMEOUT_MS = 11_000
     const val XTREAM_READY_TIMEOUT_MS = 40_000L
     const val DIAGNOSTIC_TIMEOUT_SECONDS = 10L
     const val DIAGNOSTIC_MAX_BYTES = 2048
@@ -171,7 +171,7 @@ object XtreamPlaybackHelper {
         val handler = extractManagerHandler(manager) ?: return
         val runnable = extractManagerSlowNetRunnable(manager) ?: return
         handler.removeCallbacks(runnable)
-        handler.postDelayed(runnable, 6500L)
+        handler.postDelayed(runnable, 10_000L)
     }
 
     @JvmStatic

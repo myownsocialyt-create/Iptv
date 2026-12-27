@@ -71,18 +71,29 @@ class AppUiTranslatorTest {
 
     @Test
     fun legacyHardcodedVersionStringsResolveToCurrentAppVersion() {
-        assertEquals("1.4.0", com.example.BuildConfig.VERSION_NAME)
-        assertEquals(9, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("1.5.0", com.example.BuildConfig.VERSION_NAME)
+        assertEquals(10, com.example.BuildConfig.VERSION_CODE)
 
-        assertEquals("v1.4.0", AppUiTranslator.translateInternal("v1.1.0", "en"))
-        assertEquals("v1.4.0", AppUiTranslator.translateInternal("v1.1.0", "hi"))
+        assertEquals("v1.5.0", AppUiTranslator.translateInternal("v1.1.0", "en"))
+        assertEquals("v1.5.0", AppUiTranslator.translateInternal("v1.1.0", "hi"))
         assertEquals(
-            "v1.4.0 • Hypnotix by DataShield",
+            "v1.5.0 • Hypnotix by DataShield",
             AppUiTranslator.translateInternal("v1.1.0 • Hypnotix by DataShield", "en")
         )
         assertEquals(
-            "v1.4.0 • Hypnotix by DataShield",
+            "v1.5.0 • Hypnotix by DataShield",
             AppUiTranslator.translateInternal("v1.1.0 • Hypnotix by DataShield", "hi")
+        )
+        assertEquals("1.5.0", AppUiTranslator.translateInternal("1.4.0", "en"))
+        assertEquals("v1.5.0", AppUiTranslator.translateInternal("v1.4.0", "en"))
+        assertEquals("v1.5.0", AppUiTranslator.translateInternal("v1.4.0", "hi"))
+        assertEquals(
+            "v1.5.0 • Hypnotix by DataShield",
+            AppUiTranslator.translateInternal("v1.4.0 • Hypnotix by DataShield", "en")
+        )
+        assertEquals(
+            "Version 1.5.0 • Hypnotix IPTV",
+            AppUiTranslator.translateInternal("Version 1.4.0 • Hypnotix IPTV", "en")
         )
     }
 }

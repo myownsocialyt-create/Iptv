@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -100,7 +99,6 @@ internal fun SplitNativeAdFallbackSlot(
     var fallbackAd by remember { mutableStateOf<NativeAd?>(null) }
     var isVisible by remember { mutableStateOf(false) }
     var retryKey by remember { mutableIntStateOf(0) }
-    var manualReloadRequested by remember { mutableStateOf(false) }
     var requestGen by remember { mutableIntStateOf(0) }
     var activeRequestGen by remember { mutableIntStateOf(0) }
     var lastRequestStartedAtMs by remember { mutableStateOf(0L) }
@@ -146,11 +144,8 @@ internal fun SplitNativeAdFallbackSlot(
             return@LaunchedEffect
         }
 
-        val skipGrace = manualReloadRequested
-        manualReloadRequested = false
-
         // 1. Reuse any already-preloaded ad from InStreamAdManager instantly.
-        if (fallbackAd == null && !skipGrace) {
+        if (fallbackAd == null) {
             val preloadedNow = RemoteAdConfigSync.consumePreloadedNativeAd()
             if (preloadedNow != null) {
                 fallbackAd?.destroy()
@@ -164,7 +159,7 @@ internal fun SplitNativeAdFallbackSlot(
         }
 
         // 2. Short grace window so the primary PosterNativeAdView gets first chance if fast.
-        if (retryKey == 0 && fallbackAd == null && !skipGrace) {
+        if (retryKey == 0 && fallbackAd == null) {
             delay(600L)
             if (RemoteAdConfigSync.hasVisiblePrimaryNativeAdView(rootView)) {
                 adStatus = "primary ad visible" // TEMP DEBUG
@@ -198,9 +193,9 @@ internal fun SplitNativeAdFallbackSlot(
             return@LaunchedEffect
         }
 
-        // Avoid overlapping requests unless the previous one timed out (> 15s) or user tapped reload.
+        // Avoid overlapping requests unless the previous one timed out (> 15s).
         val nowMs = System.currentTimeMillis()
-        if (!skipGrace && activeRequestGen != 0 && (nowMs - lastRequestStartedAtMs) < 15_000L) {
+        if (activeRequestGen != 0 && (nowMs - lastRequestStartedAtMs) < 15_000L) {
             return@LaunchedEffect
         }
 
@@ -416,33 +411,6 @@ internal fun SplitNativeAdFallbackSlot(
                 ) {
                     IconButton(
                         onClick = {
-                            fallbackAd?.destroy()
-                            fallbackAd = null
-                            isVisible = false
-                            activeRequestGen = 0
-                            manualReloadRequested = true
-                            retryKey += 1
-                        },
-                        modifier = Modifier.testTag("ad_reload_button")
-                    ) {
-                        Surface(
-                            modifier = Modifier.size(26.dp),
-                            shape = CircleShape,
-                            color = Color(0xB3000000)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = AppUiTranslator.t("Reload Ad"),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    IconButton(
-                        onClick = {
                             RemoteAdConfigSync.dismissNativeAdForCooldown()
                             adStatus = "dismissed ${dismissedSecondsLeft()}s left" // TEMP DEBUG
                             fallbackAd?.destroy()
@@ -603,7 +571,7 @@ private fun createMatchingNativeAdView(context: Context): NativeAdView {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             dpToPx(context, 34)
         ).apply {
-            setMargins(dpToPx(context, 6), 0, dpToPx(context, 86), 0)
+            setMargins(dpToPx(context, 6), 0, dpToPx(context, 44), 0)
         }
     }
     adView.callToActionView = ctaButton

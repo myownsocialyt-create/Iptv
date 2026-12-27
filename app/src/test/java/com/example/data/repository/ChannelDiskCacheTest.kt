@@ -9,6 +9,9 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.launch
 import org.junit.Before
 import org.junit.Test
 
@@ -179,5 +182,115 @@ class ChannelDiskCacheTest {
 
         ChannelDiskCache.setAllPlaylistsRefreshing(false)
         assertFalse(ChannelDiskCache.isPlaylistForceRefreshPending(null))
+    }
+
+    private class FakePlaylistSource(
+        @Suppress("unused") private val idValue: String,
+        @Suppress("unused") private val urlValue: String
+    ) {
+        fun getId(): String = idValue
+        fun getUrl(): String = urlValue
+    }
+
+    private class FakePlaylistRepository {
+        val playlistCache = java.util.concurrent.ConcurrentHashMap<String, List<Any>>()
+    }
+
+    @Test
+    fun coldLoadCoalescesConcurrentCollectorsOntoSingleFetch() = kotlinx.coroutines.runBlocking {
+        val url = "local://singleflight-test"
+        val repo = FakePlaylistRepository()
+        val source = FakePlaylistSource("preset_global", url)
+        val upstreamCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val expected = listOf("ch_1", "ch_2", "ch_3")
+
+        val upstream = kotlinx.coroutines.flow.flow<List<Any>> {
+            upstreamCalls.incrementAndGet()
+            gate.await()
+            repo.playlistCache[url] = expected
+            emit(expected)
+        }
+
+        val flow1 = ChannelDiskCache.wrapLoadChannelsFlow(repo, source, upstream)
+        val flow2 = ChannelDiskCache.wrapLoadChannelsFlow(repo, source, upstream)
+
+        val d1 = async {
+            flow1.firstOrNull()
+        }
+        val d2 = async {
+            flow2.firstOrNull()
+        }
+
+        // Wait until the single upstream fetch has actually started.
+        withTimeout(2_000L) {
+            while (upstreamCalls.get() == 0) {
+                kotlinx.coroutines.delay(10L)
+            }
+        }
+        kotlinx.coroutines.delay(60L)
+        gate.complete(Unit)
+
+        assertEquals(expected, d1.await())
+        assertEquals(expected, d2.await())
+        assertEquals(1, upstreamCalls.get())
+    }
+
+    @Test
+    fun cancellingFirstColdCollectorDoesNotBreakSecondCollector() = kotlinx.coroutines.runBlocking {
+        val url = "local://cancel-resilience-test"
+        val repo = FakePlaylistRepository()
+        val source = FakePlaylistSource("preset_india", url)
+        val upstreamCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val expected = listOf("in_1", "in_2")
+
+        val upstream = kotlinx.coroutines.flow.flow<List<Any>> {
+            upstreamCalls.incrementAndGet()
+            started.complete(Unit)
+            gate.await()
+            repo.playlistCache[url] = expected
+            emit(expected)
+        }
+
+        val job1 = launch {
+            ChannelDiskCache.wrapLoadChannelsFlow(repo, source, upstream).firstOrNull()
+        }
+        withTimeout(2_000L) { started.await() }
+
+        // Mimic selectHomePlaylist / selectChannelPlaylist cancelling the earlier flatMapLatest collector.
+        job1.cancel()
+        job1.join()
+
+        val result2 = async {
+            ChannelDiskCache.wrapLoadChannelsFlow(repo, source, upstream).firstOrNull()
+        }
+        kotlinx.coroutines.delay(40L)
+        gate.complete(Unit)
+
+        assertEquals(expected, result2.await())
+        assertEquals(1, upstreamCalls.get())
+    }
+
+    @Test
+    fun emptyColdUpstreamFallsBackToConcurrentlyPopulatedCache() = kotlinx.coroutines.runBlocking {
+        val url = "local://empty-fallback-test"
+        val repo = FakePlaylistRepository()
+        val source = FakePlaylistSource("preset_global", url)
+        val expected = listOf("cached_1", "cached_2")
+
+        val upstream = kotlinx.coroutines.flow.flow<List<Any>> {
+            // Simulate timeout returning empty after another task populated playlistCache.
+            repo.playlistCache[url] = expected
+            emit(emptyList())
+        }
+
+        val emitted = ChannelDiskCache.wrapLoadChannelsFlow(repo, source, upstream).firstOrNull()
+        assertEquals(expected, emitted)
+    }
+
+    private suspend fun <T> withTimeout(timeMillis: Long, block: suspend () -> T): T {
+        return kotlinx.coroutines.withTimeout(timeMillis) { block() }
     }
 }

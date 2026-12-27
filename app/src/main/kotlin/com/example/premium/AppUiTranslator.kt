@@ -172,13 +172,13 @@ object AppUiTranslator {
         return translateInternal(text, currentCode)
     }
 
-    private const val FALLBACK_RUNTIME_VERSION_NAME = "1.4.0"
+    private const val FALLBACK_RUNTIME_VERSION_NAME = "1.5.0"
     private val dynamicRegexCache = ConcurrentHashMap<String, Regex>()
 
     private fun cachedRegex(pattern: String): Regex =
         dynamicRegexCache.getOrPut(pattern) { Regex(pattern) }
 
-    private val LEGACY_APP_VERSION_REGEX = Regex("""\bv?(?:1\.0\.0|1\.1\.0|1\.2\.0|1\.3\.0)\b""")
+    private val LEGACY_APP_VERSION_REGEX = Regex("""\bv?(?:1\.0\.0|1\.1\.0|1\.2\.0|1\.3\.0|1\.4\.0)\b""")
 
     private fun cacheRuntimeVersionFromContext(context: Context?): String? {
         if (context == null) return null
@@ -219,9 +219,9 @@ object AppUiTranslator {
         val cleanVersion = currentVersionName.trim().removePrefix("v").removePrefix("V")
         if (cleanVersion.isEmpty()) return text
         return when {
-            text == "v1.1.0" || text == "v1.2.0" || text == "v1.0.0" || text == "v1.3.0" -> "v$cleanVersion"
-            text == "1.1.0" || text == "1.2.0" || text == "1.0.0" || text == "1.3.0" -> cleanVersion
-            text.startsWith("v1.1.0 •") || text.startsWith("v1.2.0 •") || text.startsWith("v1.0.0 •") || text.startsWith("v1.3.0 •") -> {
+            text == "v1.1.0" || text == "v1.2.0" || text == "v1.0.0" || text == "v1.3.0" || text == "v1.4.0" -> "v$cleanVersion"
+            text == "1.1.0" || text == "1.2.0" || text == "1.0.0" || text == "1.3.0" || text == "1.4.0" -> cleanVersion
+            text.startsWith("v1.1.0 •") || text.startsWith("v1.2.0 •") || text.startsWith("v1.0.0 •") || text.startsWith("v1.3.0 •") || text.startsWith("v1.4.0 •") -> {
                 val suffix = text.substringAfter("•")
                 "v$cleanVersion •$suffix"
             }

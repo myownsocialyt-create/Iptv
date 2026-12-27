@@ -748,18 +748,18 @@ object PlayStoreUpdatePrompt {
         return try {
             val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
             val code = PackageInfoCompat.getLongVersionCode(pkgInfo)
-            if (code > 0L) code else maxOf(BuildConfig.VERSION_CODE.toLong(), 9L)
+            if (code > 0L) code else maxOf(BuildConfig.VERSION_CODE.toLong(), 10L)
         } catch (_: Throwable) {
-            maxOf(BuildConfig.VERSION_CODE.toLong(), 9L)
+            maxOf(BuildConfig.VERSION_CODE.toLong(), 10L)
         }
     }
 
     private fun getInstalledVersionName(context: Context): String {
         return try {
             val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            pkgInfo.versionName?.trim().orEmpty().ifEmpty { "1.4.0" }
+            pkgInfo.versionName?.trim().orEmpty().ifEmpty { "1.5.0" }
         } catch (_: Throwable) {
-            "1.4.0"
+            "1.5.0"
         }
     }
 

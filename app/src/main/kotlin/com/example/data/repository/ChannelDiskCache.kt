@@ -9,6 +9,7 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
@@ -17,6 +18,7 @@ import java.lang.ref.SoftReference
 import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -24,11 +26,13 @@ import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +41,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Persistent on-disk binary cache for M3U playlists and Xtream Live/VOD channel lists.
@@ -94,15 +100,24 @@ object ChannelDiskCache {
     @Volatile
     private var overrideCacheDir: File? = null
 
+    private const val COLD_CONNECT_TIMEOUT_SEC = 15L
+    private const val COLD_READ_TIMEOUT_SEC = 30L
+    private const val COLD_MAX_ATTEMPTS = 2
+    private const val COLD_RETRY_DELAY_MS = 600L
+    private const val M3U_USER_AGENT = "Mozilla/5.0 (Android; Mobile; IPTVPlayer)"
+
     private val prewarmedPlaylists = ConcurrentHashMap<String, SoftReference<HydratedCacheEntry>>()
     private val playlistReadLocks = ConcurrentHashMap<String, Any>()
     private val lastSavedAtByKey = ConcurrentHashMap<String, Long>()
     private val forceRefreshByUrl = ConcurrentHashMap<String, Long>()
     private val forceRefreshAllAtMs = AtomicLong(0L)
     private val inFlightBgRefresh = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightColdFetches = ConcurrentHashMap<String, Deferred<List<Any>?>>()
+    private val coldFetchGeneration = ConcurrentHashMap<String, Long>()
     private val allPlaylistsHydrated = AtomicBoolean(false)
     private val xtreamJobsByVm = ConcurrentHashMap<Int, Job>()
     private val activeManualRefreshCount = AtomicInteger(0)
+    private val activeColdSelectedCount = AtomicInteger(0)
     private val allPlaylistsRefreshing = AtomicBoolean(false)
 
     @Volatile
@@ -140,6 +155,21 @@ object ChannelDiskCache {
 
     @Volatile
     private var playlistCacheField: Field? = null
+
+    @Volatile
+    private var okHttpClientField: Field? = null
+
+    @Volatile
+    private var cachedHttpClientSource: OkHttpClient? = null
+
+    @Volatile
+    private var cachedColdHttpClient: OkHttpClient? = null
+
+    @Volatile
+    private var m3uParserInstance: Any? = null
+
+    @Volatile
+    private var m3uParseMethod: Method? = null
 
     @JvmStatic
     fun init(context: Context?) {
@@ -208,10 +238,16 @@ object ChannelDiskCache {
         if (url.isNullOrBlank()) {
             forceRefreshAllAtMs.set(now)
             prewarmedPlaylists.clear()
+            for (k in inFlightColdFetches.keys) {
+                coldFetchGeneration.merge(k, 1L) { a, b -> a + b }
+            }
+            inFlightColdFetches.clear()
         } else {
             val trimmed = url.trim()
             forceRefreshByUrl[trimmed] = now
             prewarmedPlaylists.remove(trimmed)
+            coldFetchGeneration.merge(trimmed, 1L) { a, b -> a + b }
+            inFlightColdFetches.remove(trimmed)
         }
     }
 
@@ -335,11 +371,34 @@ object ChannelDiskCache {
             }
 
             // Cold first load (no disk cache yet) or explicit manual refresh.
-            if (forceRefresh) {
-                activeManualRefreshCount.incrementAndGet()
-                setPlaylistLoadingOnViewModel(true)
-                emit(emptyList())
+            if (!forceRefresh) {
+                val trackLoading = isUrlCurrentlySelected(url)
+                if (trackLoading) {
+                    activeColdSelectedCount.incrementAndGet()
+                    setPlaylistLoadingOnViewModel(true)
+                }
+                try {
+                    val loaded = awaitSingleflightColdFetch(repo, rawUrl, url, cacheMap, upstream)
+                    if (!loaded.isNullOrEmpty()) {
+                        emit(loaded)
+                    } else {
+                        val fallback = resolveAnyCachedChannels(rawUrl, url, cacheMap)
+                        emit(fallback ?: emptyList())
+                    }
+                } finally {
+                    if (trackLoading && activeColdSelectedCount.decrementAndGet() <= 0) {
+                        activeColdSelectedCount.set(0)
+                        if (activeManualRefreshCount.get() <= 0 && !allPlaylistsRefreshing.get()) {
+                            setPlaylistLoadingOnViewModel(false)
+                        }
+                    }
+                }
+                return@flow
             }
+
+            activeManualRefreshCount.incrementAndGet()
+            setPlaylistLoadingOnViewModel(true)
+            emit(emptyList())
             var persistedFresh = false
             var lastFallbackEmitted: List<Any>? = null
             try {
@@ -350,34 +409,35 @@ object ChannelDiskCache {
                         persistPlaylistAsync(url, emitted)
                         clearPlaylistForceRefresh(url)
                         emit(emitted)
-                    } else if (!forceRefresh) {
-                        emit(emitted)
                     } else if (emitted.isNotEmpty()) {
                         lastFallbackEmitted = emitted
                     }
                 }
 
+                // Upstream uses a short 10s timeout; retry large HTTP playlists once with generous timeout.
+                if (!persistedFresh && isHttpUrl(url)) {
+                    val retried = fetchHttpPlaylistWithRetry(repo, rawUrl, url, cacheMap, maxAttempts = 1)
+                    if (!retried.isNullOrEmpty()) {
+                        persistedFresh = true
+                        clearPlaylistForceRefresh(url)
+                        emit(retried)
+                    }
+                }
+
                 // If user tapped manual refresh while offline and network failed, restore disk cache
                 // (or preset fallback) instead of leaving an empty channel list.
-                if (!persistedFresh && forceRefresh) {
-                    val alreadyPopulated = getNonEmptyList(cacheMap?.get(rawUrl) ?: cacheMap?.get(url))
-                    if (alreadyPopulated != null) {
-                        emit(alreadyPopulated)
-                    } else {
-                        val fallbackDisk = withContext(Dispatchers.IO) { readPlaylistHydrated(url) }
-                        if (fallbackDisk != null && fallbackDisk.channels.isNotEmpty()) {
-                            cacheMap?.put(rawUrl, fallbackDisk.channels)
-                            prewarmedPlaylists.remove(url)
-                            emit(fallbackDisk.channels)
-                        } else if (!lastFallbackEmitted.isNullOrEmpty()) {
-                            emit(lastFallbackEmitted!!)
-                        }
+                if (!persistedFresh) {
+                    val fallback = resolveAnyCachedChannels(rawUrl, url, cacheMap)
+                    if (!fallback.isNullOrEmpty()) {
+                        emit(fallback)
+                    } else if (!lastFallbackEmitted.isNullOrEmpty()) {
+                        emit(lastFallbackEmitted!!)
                     }
                 }
             } finally {
-                if (forceRefresh && activeManualRefreshCount.decrementAndGet() <= 0) {
+                if (activeManualRefreshCount.decrementAndGet() <= 0) {
                     activeManualRefreshCount.set(0)
-                    if (!allPlaylistsRefreshing.get()) {
+                    if (activeColdSelectedCount.get() <= 0 && !allPlaylistsRefreshing.get()) {
                         setPlaylistLoadingOnViewModel(false)
                     }
                 }
@@ -1174,6 +1234,264 @@ object ChannelDiskCache {
         }
     }
 
+    private suspend fun awaitSingleflightColdFetch(
+        repo: Any,
+        rawUrl: String,
+        url: String,
+        cacheMap: MutableMap<Any, Any>?,
+        upstream: Flow<List<Any>>
+    ): List<Any>? {
+        resolveAnyCachedChannels(rawUrl, url, cacheMap)?.let { return it }
+
+        val deferred = inFlightColdFetches.compute(url) { _, existing ->
+            if (existing != null && !existing.isCompleted) {
+                existing
+            } else {
+                val gen = coldFetchGeneration[url] ?: 0L
+                val created = ioScope.async {
+                    try {
+                        val result = runColdFetchOnce(repo, rawUrl, url, cacheMap, upstream)
+                        result?.takeIf { it.isNotEmpty() }
+                            ?: resolveAnyCachedChannels(rawUrl, url, cacheMap)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        safeLogWarn("Cold singleflight fetch failed for $url", t)
+                        resolveAnyCachedChannels(rawUrl, url, cacheMap)
+                    }
+                }
+                created.invokeOnCompletion {
+                    if ((coldFetchGeneration[url] ?: 0L) == gen) {
+                        inFlightColdFetches.remove(url, created)
+                    }
+                }
+                created
+            }
+        } ?: return resolveAnyCachedChannels(rawUrl, url, cacheMap)
+
+        return try {
+            deferred.await()?.takeIf { it.isNotEmpty() }
+                ?: resolveAnyCachedChannels(rawUrl, url, cacheMap)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            safeLogWarn("Awaiting cold singleflight fetch failed for $url", t)
+            resolveAnyCachedChannels(rawUrl, url, cacheMap)
+        }
+    }
+
+    private suspend fun runColdFetchOnce(
+        repo: Any,
+        rawUrl: String,
+        url: String,
+        cacheMap: MutableMap<Any, Any>?,
+        upstream: Flow<List<Any>>
+    ): List<Any>? {
+        resolveAnyCachedChannels(rawUrl, url, cacheMap)?.let { return it }
+
+        if (isHttpUrl(url) && canUseDirectHttpFetch(repo)) {
+            val fetched = fetchHttpPlaylistWithRetry(
+                repo = repo,
+                rawUrl = rawUrl,
+                url = url,
+                cacheMap = cacheMap,
+                maxAttempts = COLD_MAX_ATTEMPTS
+            )
+            if (!fetched.isNullOrEmpty()) {
+                return fetched
+            }
+            return resolveAnyCachedChannels(rawUrl, url, cacheMap)
+        }
+
+        var latestNonEmpty: List<Any>? = null
+        upstream.collect { emitted ->
+            if (emitted.isNotEmpty()) {
+                latestNonEmpty = emitted
+                val cachePopulated = getNonEmptyList(cacheMap?.get(rawUrl) ?: cacheMap?.get(url)) != null
+                if (cachePopulated) {
+                    persistPlaylistAsync(url, emitted)
+                    clearPlaylistForceRefresh(url)
+                }
+            }
+        }
+        return latestNonEmpty ?: resolveAnyCachedChannels(rawUrl, url, cacheMap)
+    }
+
+    private suspend fun fetchHttpPlaylistWithRetry(
+        repo: Any,
+        rawUrl: String,
+        url: String,
+        cacheMap: MutableMap<Any, Any>?,
+        maxAttempts: Int
+    ): List<Any>? {
+        val client = resolveColdHttpClient(repo) ?: return null
+        val (parserInstance, parseMethod) = resolveM3uParser() ?: return null
+        val attempts = maxAttempts.coerceAtLeast(1)
+
+        for (attempt in 1..attempts) {
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", M3U_USER_AGENT)
+                    .build()
+                val parsed = withContext(Dispatchers.IO) {
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("HTTP ${response.code} for $url")
+                        }
+                        val body = response.body
+                            ?: throw IllegalStateException("Empty body for $url")
+                        body.byteStream().use { stream ->
+                            @Suppress("UNCHECKED_CAST")
+                            (parseMethod.invoke(parserInstance, stream) as? List<*>)
+                                ?.filterNotNull()
+                                .orEmpty()
+                        }
+                    }
+                }
+                if (parsed.isNotEmpty()) {
+                    val deduped = dedupeChannelsByStreamUrl(parsed)
+                    if (deduped.isNotEmpty()) {
+                        cacheMap?.put(rawUrl, deduped)
+                        if (rawUrl != url) {
+                            cacheMap?.put(url, deduped)
+                        }
+                        persistPlaylistAsync(url, deduped)
+                        clearPlaylistForceRefresh(url)
+                        return deduped
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                safeLogWarn("Cold HTTP fetch attempt $attempt/$attempts failed for $url", t)
+            }
+            if (attempt < attempts) {
+                delay(COLD_RETRY_DELAY_MS)
+            }
+        }
+        return null
+    }
+
+    private fun dedupeChannelsByStreamUrl(channels: List<Any>): List<Any> {
+        if (channels.size <= 1) return channels
+        ensureChannelReflection()
+        val urlGetter = getterStreamUrl ?: return channels
+        val seen = HashSet<String>(channels.size * 2)
+        val out = ArrayList<Any>(channels.size)
+        for (ch in channels) {
+            val streamUrl = try {
+                (urlGetter.invoke(ch) as? String).orEmpty()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (seen.add(streamUrl)) {
+                out.add(ch)
+            }
+        }
+        return out
+    }
+
+    private fun resolveAnyCachedChannels(
+        rawUrl: String,
+        url: String,
+        cacheMap: MutableMap<Any, Any>?
+    ): List<Any>? {
+        getNonEmptyList(cacheMap?.get(rawUrl) ?: cacheMap?.get(url))?.let { return it }
+        val prewarmed = prewarmedPlaylists[url]?.get()
+        if (prewarmed != null && prewarmed.channels.isNotEmpty()) {
+            cacheMap?.put(rawUrl, prewarmed.channels)
+            if (rawUrl != url) {
+                cacheMap?.put(url, prewarmed.channels)
+            }
+            lastSavedAtByKey[url] = prewarmed.savedAtMs
+            return prewarmed.channels
+        }
+        val disk = readPlaylistHydrated(url)
+        if (disk != null && disk.channels.isNotEmpty()) {
+            cacheMap?.put(rawUrl, disk.channels)
+            if (rawUrl != url) {
+                cacheMap?.put(url, disk.channels)
+            }
+            prewarmedPlaylists.remove(url)
+            lastSavedAtByKey[url] = disk.savedAtMs
+            return disk.channels
+        }
+        return null
+    }
+
+    private fun isHttpUrl(url: String): Boolean {
+        return url.startsWith("http://", ignoreCase = true) ||
+            url.startsWith("https://", ignoreCase = true)
+    }
+
+    private fun canUseDirectHttpFetch(repo: Any): Boolean {
+        return resolveColdHttpClient(repo) != null && resolveM3uParser() != null
+    }
+
+    private fun resolveColdHttpClient(repo: Any): OkHttpClient? {
+        return try {
+            var field = okHttpClientField
+            if (field == null) {
+                field = repo.javaClass.getDeclaredField("okHttpClient").apply {
+                    isAccessible = true
+                }
+                okHttpClientField = field
+            }
+            val sourceClient = field?.get(repo) as? OkHttpClient ?: return null
+            val existing = cachedColdHttpClient
+            if (existing != null && cachedHttpClientSource === sourceClient) {
+                return existing
+            }
+            sourceClient.newBuilder()
+                .connectTimeout(COLD_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .readTimeout(COLD_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .build()
+                .also { built ->
+                    cachedHttpClientSource = sourceClient
+                    cachedColdHttpClient = built
+                }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun resolveM3uParser(): Pair<Any, Method>? {
+        val inst = m3uParserInstance
+        val method = m3uParseMethod
+        if (inst != null && method != null) {
+            return inst to method
+        }
+        return try {
+            val parserClass = Class.forName("com.example.data.repository.M3uParser")
+            val parserInst = parserClass.getDeclaredField("INSTANCE").apply {
+                isAccessible = true
+            }.get(null) ?: return null
+            val parseMethod = parserClass.getMethod("parse", InputStream::class.java)
+            m3uParserInstance = parserInst
+            m3uParseMethod = parseMethod
+            parserInst to parseMethod
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun isUrlCurrentlySelected(url: String): Boolean {
+        val vm = lastViewModelRef?.get() ?: return false
+        return try {
+            val hasSelected = (safeGetField(vm, "_hasSelectedFirstPlaylist") as? StateFlow<*>)?.value as? Boolean
+            if (hasSelected != true) return false
+            val sel = (safeGetField(vm, "_selectedPlaylist") as? StateFlow<*>)?.value
+            val chSel = (safeGetField(vm, "_channelSelectedPlaylist") as? StateFlow<*>)?.value
+            val selUrl = sel?.let { invokeStringGetter(it, "getUrl").trim() }.orEmpty()
+            val chSelUrl = chSel?.let { invokeStringGetter(it, "getUrl").trim() }.orEmpty()
+            selUrl == url || chSelUrl == url
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     internal fun setCacheDirForTesting(dir: File?) {
         overrideCacheDir = dir
     }
@@ -1185,9 +1503,18 @@ object ChannelDiskCache {
         forceRefreshByUrl.clear()
         forceRefreshAllAtMs.set(0L)
         inFlightBgRefresh.clear()
+        inFlightColdFetches.values.forEach { it.cancel() }
+        inFlightColdFetches.clear()
+        coldFetchGeneration.clear()
         allPlaylistsHydrated.set(false)
         allPlaylistsRefreshing.set(false)
         activeManualRefreshCount.set(0)
+        activeColdSelectedCount.set(0)
+        okHttpClientField = null
+        cachedHttpClientSource = null
+        cachedColdHttpClient = null
+        m3uParserInstance = null
+        m3uParseMethod = null
         lastViewModelRef = null
         xtreamJobsByVm.values.forEach { it.cancel() }
         xtreamJobsByVm.clear()
