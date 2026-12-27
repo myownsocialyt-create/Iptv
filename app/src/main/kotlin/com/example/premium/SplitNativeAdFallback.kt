@@ -1,6 +1,7 @@
 package com.example.premium
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
 import android.text.TextUtils
@@ -33,6 +34,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +47,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdLoader
@@ -73,7 +77,22 @@ internal fun SplitNativeAdFallbackSlot(
     val adsAllowed = PremiumManager.isAdsAllowed()
     val showAdsEnabled by RemoteAdConfigSync.showAdsEnabledState
     val effectiveShowAds = showAdsEnabled && RemoteAdConfigSync.lastAppliedShowAds
-    if (!adsAllowed || !effectiveShowAds) return
+    // TEMP DEBUG: start
+    val isDebuggable = remember(context) {
+        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    }
+    var adStatus by remember { mutableStateOf("") }
+    if (!adsAllowed) {
+        LaunchedEffect(Unit) { adStatus = "premium (ads off)" }
+        DebugAdStatusLine(isDebuggable, "premium (ads off)")
+        return
+    }
+    if (!effectiveShowAds) {
+        LaunchedEffect(Unit) { adStatus = "Show_ads=false" }
+        DebugAdStatusLine(isDebuggable, "Show_ads=false")
+        return
+    }
+    // TEMP DEBUG: end
 
     var fallbackAd by remember { mutableStateOf<NativeAd?>(null) }
     var isVisible by remember { mutableStateOf(false) }
@@ -94,6 +113,13 @@ internal fun SplitNativeAdFallbackSlot(
     // Load immediately if no primary PosterNativeAdView is visible, reusing preloaded inventory first.
     LaunchedEffect(channelKey, adConfigRevision, retryKey, adsAllowed, effectiveShowAds) {
         if (!adsAllowed || !effectiveShowAds || RemoteAdConfigSync.isUserDismissedByCloseButton()) {
+            // TEMP DEBUG: start
+            adStatus = when {
+                !adsAllowed -> "premium (ads off)"
+                !effectiveShowAds -> "Show_ads=false"
+                else -> "dismissed ${dismissedSecondsLeft()}s left"
+            }
+            // TEMP DEBUG: end
             fallbackAd?.destroy()
             fallbackAd = null
             isVisible = false
@@ -102,6 +128,7 @@ internal fun SplitNativeAdFallbackSlot(
         }
 
         if (RemoteAdConfigSync.hasVisiblePrimaryNativeAdView(rootView)) {
+            adStatus = "primary ad visible" // TEMP DEBUG
             fallbackAd?.destroy()
             fallbackAd = null
             isVisible = false
@@ -120,6 +147,7 @@ internal fun SplitNativeAdFallbackSlot(
                 fallbackAd = preloadedNow
                 isVisible = true
                 activeRequestGen = 0
+                adStatus = "loaded" // TEMP DEBUG
                 Log.d("SplitNativeAdFallback", "Displayed preloaded native ad immediately: ${preloadedNow.headline}")
                 return@LaunchedEffect
             }
@@ -129,12 +157,14 @@ internal fun SplitNativeAdFallbackSlot(
         if (retryKey == 0 && fallbackAd == null && !skipGrace) {
             delay(600L)
             if (RemoteAdConfigSync.hasVisiblePrimaryNativeAdView(rootView)) {
+                adStatus = "primary ad visible" // TEMP DEBUG
                 fallbackAd?.destroy()
                 fallbackAd = null
                 isVisible = false
                 return@LaunchedEffect
             }
             if (RemoteAdConfigSync.isUserDismissedByCloseButton()) {
+                adStatus = "dismissed ${dismissedSecondsLeft()}s left" // TEMP DEBUG
                 return@LaunchedEffect
             }
             val preloadedAfterGrace = RemoteAdConfigSync.consumePreloadedNativeAd()
@@ -143,12 +173,18 @@ internal fun SplitNativeAdFallbackSlot(
                 fallbackAd = preloadedAfterGrace
                 isVisible = true
                 activeRequestGen = 0
+                adStatus = "loaded" // TEMP DEBUG
                 Log.d("SplitNativeAdFallback", "Displayed preloaded native ad after grace: ${preloadedAfterGrace.headline}")
                 return@LaunchedEffect
             }
         }
 
         if (fallbackAd != null || RemoteAdConfigSync.hasVisiblePrimaryNativeAdView(rootView)) {
+            // TEMP DEBUG: start
+            if (RemoteAdConfigSync.hasVisiblePrimaryNativeAdView(rootView)) {
+                adStatus = "primary ad visible"
+            }
+            // TEMP DEBUG: end
             return@LaunchedEffect
         }
 
@@ -175,6 +211,15 @@ internal fun SplitNativeAdFallbackSlot(
             RemoteAdConfigSync.hasVisiblePrimaryNativeAdView(rootView) ||
             fallbackAd != null
         ) {
+            // TEMP DEBUG: start
+            adStatus = when {
+                !PremiumManager.isAdsAllowed() -> "premium (ads off)"
+                !RemoteAdConfigSync.lastAppliedShowAds -> "Show_ads=false"
+                RemoteAdConfigSync.isUserDismissedByCloseButton() -> "dismissed ${dismissedSecondsLeft()}s left"
+                RemoteAdConfigSync.hasVisiblePrimaryNativeAdView(rootView) -> "primary ad visible"
+                else -> adStatus
+            }
+            // TEMP DEBUG: end
             return@LaunchedEffect
         }
 
@@ -185,6 +230,7 @@ internal fun SplitNativeAdFallbackSlot(
             fallbackAd = preloadedAfterInit
             isVisible = true
             activeRequestGen = 0
+            adStatus = "loaded" // TEMP DEBUG
             Log.d("SplitNativeAdFallback", "Displayed preloaded native ad after SDK init: ${preloadedAfterInit.headline}")
             return@LaunchedEffect
         }
@@ -201,6 +247,7 @@ internal fun SplitNativeAdFallbackSlot(
         requestGen = myGen
         activeRequestGen = myGen
         lastRequestStartedAtMs = System.currentTimeMillis()
+        adStatus = "loading unit ...${unitId.takeLast(6)}" // TEMP DEBUG
 
         try {
             val videoOptions = VideoOptions.Builder()
@@ -224,12 +271,24 @@ internal fun SplitNativeAdFallbackSlot(
                         !PremiumManager.isAdsAllowed() ||
                         RemoteAdConfigSync.hasVisiblePrimaryNativeAdView(rootView)
                     ) {
+                        // TEMP DEBUG: start
+                        if (myGen == requestGen) {
+                            adStatus = when {
+                                !PremiumManager.isAdsAllowed() -> "premium (ads off)"
+                                !RemoteAdConfigSync.lastAppliedShowAds -> "Show_ads=false"
+                                RemoteAdConfigSync.isUserDismissedByCloseButton() -> "dismissed ${dismissedSecondsLeft()}s left"
+                                RemoteAdConfigSync.hasVisiblePrimaryNativeAdView(rootView) -> "primary ad visible"
+                                else -> adStatus
+                            }
+                        }
+                        // TEMP DEBUG: end
                         loadedAd.destroy()
                         return@forNativeAd
                     }
                     fallbackAd?.destroy()
                     fallbackAd = loadedAd
                     isVisible = true
+                    adStatus = "loaded" // TEMP DEBUG
                     AdBiddingManager.recordWinningAdapter(loadedAd.responseInfo)
                     Log.d(
                         "SplitNativeAdFallback",
@@ -241,6 +300,11 @@ internal fun SplitNativeAdFallbackSlot(
                         if (activeRequestGen == myGen) {
                             activeRequestGen = 0
                         }
+                        // TEMP DEBUG: start
+                        if (myGen == requestGen) {
+                            adStatus = "failed code=${error.code} ${error.message}"
+                        }
+                        // TEMP DEBUG: end
                         Log.w(
                             "SplitNativeAdFallback",
                             "Native ad failed (gen=$myGen, code=${error.code}, domain=${error.domain}): ${error.message}"
@@ -255,6 +319,11 @@ internal fun SplitNativeAdFallbackSlot(
             if (activeRequestGen == myGen) {
                 activeRequestGen = 0
             }
+            // TEMP DEBUG: start
+            if (myGen == requestGen) {
+                adStatus = "failed code=-1 ${t.message ?: t.javaClass.simpleName}"
+            }
+            // TEMP DEBUG: end
             Log.e("SplitNativeAdFallback", "Error loading fallback native ad (gen=$myGen)", t)
         }
     }
@@ -266,6 +335,7 @@ internal fun SplitNativeAdFallbackSlot(
             delay(waitMs)
             if (!adsAllowed || !RemoteAdConfigSync.lastAppliedShowAds) return@LaunchedEffect
             if (RemoteAdConfigSync.hasVisiblePrimaryNativeAdView(rootView)) {
+                adStatus = "primary ad visible" // TEMP DEBUG
                 fallbackAd?.destroy()
                 fallbackAd = null
                 isVisible = false
@@ -273,7 +343,10 @@ internal fun SplitNativeAdFallbackSlot(
                 return@LaunchedEffect
             }
             if (fallbackAd != null && isVisible) return@LaunchedEffect
-            if (RemoteAdConfigSync.isUserDismissedByCloseButton()) continue
+            if (RemoteAdConfigSync.isUserDismissedByCloseButton()) {
+                adStatus = "dismissed ${dismissedSecondsLeft()}s left" // TEMP DEBUG
+                continue
+            }
             if (awaitingSdkInit) continue
             if (activeRequestGen != 0 && (System.currentTimeMillis() - lastRequestStartedAtMs) < 15_000L) {
                 continue
@@ -288,6 +361,7 @@ internal fun SplitNativeAdFallbackSlot(
         while (fallbackAd != null && isVisible) {
             delay(1500L)
             if (RemoteAdConfigSync.hasVisiblePrimaryNativeAdView(rootView)) {
+                adStatus = "primary ad visible" // TEMP DEBUG
                 fallbackAd?.destroy()
                 fallbackAd = null
                 isVisible = false
@@ -360,6 +434,7 @@ internal fun SplitNativeAdFallbackSlot(
                     IconButton(
                         onClick = {
                             RemoteAdConfigSync.dismissNativeAdForCooldown()
+                            adStatus = "dismissed ${dismissedSecondsLeft()}s left" // TEMP DEBUG
                             fallbackAd?.destroy()
                             fallbackAd = null
                             isVisible = false
@@ -386,7 +461,39 @@ internal fun SplitNativeAdFallbackSlot(
             }
         }
     }
+
+    DebugAdStatusLine(isDebuggable, adStatus) // TEMP DEBUG
 }
+
+// TEMP DEBUG: start
+@Composable
+private fun DebugAdStatusLine(isDebuggable: Boolean, adStatus: String) {
+    if (!isDebuggable || adStatus.isEmpty()) return
+    Text(
+        text = adStatus,
+        color = Color.Gray,
+        fontSize = 10.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 2.dp)
+            .testTag("split_native_ad_debug_status")
+    )
+}
+
+private fun dismissedSecondsLeft(): Long {
+    val now = System.currentTimeMillis()
+    return try {
+        val posterCls = Class.forName("com.example.ad.PosterNativeAdViewKt")
+        val hiddenField = posterCls.getDeclaredField("hiddenUntilTimeMs").apply { isAccessible = true }
+        val remainingMs = hiddenField.getLong(null) - now
+        if (remainingMs > 0L) (remainingMs + 999L) / 1000L else 0L
+    } catch (_: Throwable) {
+        0L
+    }
+}
+// TEMP DEBUG: end
 
 private fun dpToPx(context: Context, dp: Int): Int {
     return (dp * context.resources.displayMetrics.density).toInt()

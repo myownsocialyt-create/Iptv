@@ -801,7 +801,9 @@ object SplitPortraitHooks {
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (adsAllowed) {
+            // TEMP DEBUG: allow early-return "premium (ads off)" line in debuggable builds only
+            val showSlotForDebug = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            if (adsAllowed || showSlotForDebug) {
                 SplitNativeAdFallbackSlot(
                     context = context,
                     rootView = rootView,
